@@ -34,8 +34,17 @@ def message(protocol=6, address=0x18DA11F1, payload=b"\x01"):
     return result
 
 
+def filter_message(data, tx_flags):
+    result = Message()
+    result.ProtocolID = 6
+    result.TxFlags = tx_flags
+    result.DataSize = len(data)
+    result.Data[:len(data)] = data
+    return result
+
+
 class Session:
-    def __init__(self, library, protocol):
+    def __init__(self, library, protocol, flags=None):
         self.api = c.CDLL(str(library))
         signatures = {
             "PassThruOpen": [c.c_void_p, c.POINTER(U32)],
@@ -53,7 +62,8 @@ class Session:
             function.restype = c.c_int32
         self.device, self.channel = U32(), U32()
         assert self.api.PassThruOpen(None, c.byref(self.device)) == 0
-        flags = 0x100 if protocol in (5, 6) else 0x1000 if protocol == 3 else 0
+        if flags is None:
+            flags = 0x100 if protocol in (5, 6) else 0x1000 if protocol == 3 else 0
         assert self.api.PassThruConnect(self.device, protocol, flags, 500000, c.byref(self.channel)) == 0
 
     def flow(self, address=0x18DA11F1):
@@ -61,10 +71,15 @@ class Session:
         for item in (mask, pattern, flow):
             item.DataSize = 4
         mask.Data[:4] = b"\xff" * 4
+        status, identifier = self.start_filter(mask, pattern, flow)
+        assert status == 0
+        return identifier
+
+    def start_filter(self, mask, pattern, flow):
         identifier = U32()
-        assert self.api.PassThruStartMsgFilter(self.channel, 3, c.byref(mask), c.byref(pattern),
-                                             c.byref(flow), c.byref(identifier)) == 0
-        return identifier.value
+        status = self.api.PassThruStartMsgFilter(self.channel, 3, c.byref(mask), c.byref(pattern),
+                                                 c.byref(flow), c.byref(identifier))
+        return status, identifier.value
 
     def write(self, sent=None, timeout=1000):
         sent = sent or message()
@@ -81,7 +96,7 @@ class Session:
 
 class LegacyIOTests(unittest.TestCase):
     @contextmanager
-    def session(self, protocol=6, customize=None):
+    def session(self, protocol=6, customize=None, flags=None):
         operations = []
 
         class Peer(mock_peer.LegacyPeer):
@@ -96,7 +111,7 @@ class LegacyIOTests(unittest.TestCase):
             root = Path(temporary)
             _, legacy = install_libraries(*LIBRARIES, root)
             configure(root, server.port)
-            session = Session(legacy, protocol)
+            session = Session(legacy, protocol, flags)
             try:
                 yield session, operations
             finally:
@@ -117,6 +132,40 @@ class LegacyIOTests(unittest.TestCase):
             self.assertEqual(status, 0)
             self.assertEqual(bytes(received[0].Data[:5]), bytes.fromhex("18da11f101"))
             self.assertEqual(operations, ["select", "read"])
+
+    def test_flow_filter_accepts_the_identifier_mask_from_appendix_b(self):
+        # SAE J2534 04.04 Appendix B.1: 11-bit identifiers, mask 00 00 07 FF selects 0x7FF exactly.
+        # The response is 0x641 and the flow control is sent from 0x241.
+        with self.session(flags=0) as (session, _):
+            mask = filter_message(b"\x00\x00\x07\xff", tx_flags=0)
+            pattern = filter_message(b"\x00\x00\x06\x41", tx_flags=0)
+            flow = filter_message(b"\x00\x00\x02\x41", tx_flags=0)
+            self.assertEqual(session.start_filter(mask, pattern, flow)[0], 0)
+
+    def test_flow_filter_accepts_full_mask_with_extended_address(self):
+        with self.session() as (session, _):
+            mask = filter_message(b"\xff" * 5, tx_flags=0x180)
+            pattern = filter_message(b"\x18\xda\x11\xf1\x01", tx_flags=0x180)
+            flow = filter_message(b"\x18\xda\xf1\x11\x02", tx_flags=0x180)
+            self.assertEqual(session.start_filter(mask, pattern, flow)[0], 0)
+
+    def test_flow_filter_refuses_masks_that_match_several_identifiers(self):
+        cases = (
+            ("11-bit low nibble free", 0, b"\x00\x00\x07\xf0"),
+            ("11-bit no identifier bits", 0, b"\x00\x00\x00\x00"),
+            ("29-bit low nibble free", 0x100, b"\xff\xff\xff\xf0"),
+            ("extended address byte free", 0x180, b"\xff\xff\xff\xff\x00"),
+        )
+        for name, tx_flags, mask_bytes in cases:
+            with self.subTest(name), self.session(flags=0x100 if tx_flags & 0x100 else 0) as (session, operations):
+                size = len(mask_bytes)
+                mask = filter_message(mask_bytes, tx_flags)
+                pattern = filter_message(bytes(size), tx_flags)
+                flow = filter_message(bytes(size), tx_flags)
+                operations.clear()
+                # ERR_NOT_SUPPORTED; a 05.00 logical channel cannot express several identifiers.
+                self.assertEqual(session.start_filter(mask, pattern, flow), (1, 0))
+                self.assertEqual(operations, [])
 
     def test_single_endpoint_buses_do_not_probe_or_drain_past_requested_message(self):
         for protocol in (1, 2, 3, 5):

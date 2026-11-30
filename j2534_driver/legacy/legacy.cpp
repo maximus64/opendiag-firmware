@@ -299,6 +299,20 @@ static unsigned addressSize(const PASSTHRU_MSG &message) {
     return 4;
 }
 
+// The 04.04 mask is ANDed with each received identifier. A mask that selects every identifier bit
+// matches one identifier, which a 05.00 logical channel can express. A partial mask matches several
+// identifiers, and the 05.00 channel would match only the pattern, so it is refused. With extended
+// addressing the byte after the identifier must also match exactly.
+static bool identifierMaskIsExact(const PASSTHRU_MSG &mask) {
+    J2534_ULONG identifierBits = (mask.TxFlags & CAN_29BIT_ID) ? 0x1fffffffUL : 0x7ffUL;
+    J2534_ULONG selected = ((J2534_ULONG)mask.Data[0] << 24) | ((J2534_ULONG)mask.Data[1] << 16) |
+                           ((J2534_ULONG)mask.Data[2] << 8) | mask.Data[3];
+    if ((selected & identifierBits) != identifierBits) {
+        return false;
+    }
+    return !(mask.TxFlags & ISO15765_ADDR_TYPE) || mask.Data[4] == 0xff;
+}
+
 static void encodeMessage(const PASSTHRU_MSG &message,
                           J2534_ULONG protocol,
                           J2534_ULONG handle,
@@ -1061,10 +1075,8 @@ J2534_LONG PassThruStartMsgFilter(J2534_ULONG id,
         if (mask->TxFlags & ~(ADDRESS_FLAGS | ISO15765_FRAME_PAD)) {
             return ERR_INVALID_FLAGS;
         }
-        for (unsigned index = 0; index < mask->DataSize; ++index) {
-            if (mask->Data[index] != 0xff) {
-                return ERR_NOT_SUPPORTED;
-            }
+        if (!identifierMaskIsExact(*mask)) {
+            return ERR_NOT_SUPPORTED;
         }
         for (std::map<J2534_ULONG, Filter>::const_iterator entry = channel->filters.begin();
              entry != channel->filters.end();
