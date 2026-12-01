@@ -2,6 +2,7 @@
 #include "legacy.h"
 #include "backend.h"
 #include "version.h"
+#include "../common/api_trace.h"
 #include <algorithm>
 #include <deque>
 #include <list>
@@ -612,8 +613,11 @@ J2534_LONG PassThruOpen(void *, J2534_ULONG *output) {
         return ERR_DEVICE_IN_USE;
     }
     backend.load(legacyAnchor);
+    diagnostics::traceStep("legacy backend loaded");
     J2534_ULONG opened = 0;
-    J2534_LONG status = translate(backend.open("J2534-1:", &opened));
+    J2534_LONG nativeStatus = backend.open("J2534-1:", &opened);
+    diagnostics::traceStep("legacy native open returned status=%u", (unsigned)nativeStatus);
+    J2534_LONG status = translate(nativeStatus);
     if (status) {
         backend.unload();
         return status;
@@ -621,6 +625,9 @@ J2534_LONG PassThruOpen(void *, J2534_ULONG *output) {
     disconnected = false;
     nativeDeviceId = opened;
     deviceId = allocateId();
+    diagnostics::traceStep("legacy open complete id=%u native=%u",
+                           (unsigned)deviceId,
+                           (unsigned)nativeDeviceId);
     *output = deviceId;
     return STATUS_NOERROR;
 }

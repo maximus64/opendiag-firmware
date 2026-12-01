@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "../include/j2534.h"
+#include "../common/api_trace.h"
 #include "link.h"
 #include "version.h"
 #include <algorithm>
@@ -197,8 +198,9 @@ static bool compatible(Link &link, opendiag_Capabilities *capabilities = NULL) {
     request.which_command = opendiag_Request_capabilities_tag;
     try {
         link.rpc(request, response);
-    } catch (const std::exception &) {
+    } catch (const std::exception &error) {
         // Only the side-effect-free startup probe is retried.
+        diagnostics::traceStep("capabilities probe failed, recovering: %s", error.what());
         link.selectFrontend(true);
         link.rpc(request, response);
     }
@@ -317,27 +319,35 @@ J2534_LONG PassThruOpen(const char *name, J2534_ULONG *id) {
     J2534_LONG failure = ERR_OPEN_FAILED;
     try {
         candidate->settings = loadSettings();
+        diagnostics::traceStep("open settings transport=%s name=%s",
+                               candidate->settings.transport.c_str(),
+                               candidate->settings.name.c_str());
         std::string expected = "J2534-1:" + candidate->settings.name;
         if (strcmp(name, expected.c_str()) && strcmp(name, "J2534-1:")) {
             delete candidate;
             return ERR_OPEN_FAILED;
         }
         if (!acquireLease(*candidate)) {
+            diagnostics::traceStep("open refused: device lease held by another process");
             delete candidate;
             return ERR_DEVICE_IN_USE;
         }
+        diagnostics::traceStep("open lease acquired");
         failure = ERR_DEVICE_NOT_CONNECTED;
         candidate->link.open(candidate->settings);
         if (!compatible(candidate->link, &candidate->capabilities)) {
+            diagnostics::traceStep("open refused: firmware not compatible: %s", detail);
             delete candidate;
             return ERR_OPEN_FAILED;
         }
+        diagnostics::traceStep("open capabilities accepted");
         opendiag_Request request = {};
         opendiag_Response response = {};
         request.which_command = opendiag_Request_open_tag;
         candidate->link.rpc(request, response);
         if (response.status || !response.id) {
             J2534_LONG status = response.status ? response.status : ERR_OPEN_FAILED;
+            diagnostics::traceStep("open refused by firmware status=%u", (unsigned)status);
             delete candidate;
             return status;
         }
@@ -345,8 +355,12 @@ J2534_LONG PassThruOpen(const char *name, J2534_ULONG *id) {
         candidate->remote = response.id;
         device = candidate;
         *id = device->id;
+        diagnostics::traceStep("open complete id=%u remote=%u",
+                               (unsigned)device->id,
+                               (unsigned)device->remote);
         return STATUS_NOERROR;
     } catch (const std::exception &error) {
+        diagnostics::traceStep("open failed: %s", error.what());
         platform::copyText(detail, sizeof(detail), error.what());
         delete candidate;
         return failure;

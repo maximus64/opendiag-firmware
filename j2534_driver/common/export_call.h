@@ -12,8 +12,10 @@ J2534_LONG runExport(diagnostics::ApiTrace &trace, Body body, Finish finish) {
     try {
         return trace.result(finish(body(), NULL));
     } catch (const std::exception &error) {
+        trace.step("export exception: %s", error.what());
         return trace.result(finish(ERR_FAILED, error.what()));
     } catch (...) {
+        trace.step("export exception: unexpected host exception");
         return trace.result(finish(ERR_FAILED, "Unexpected host exception"));
     }
 }

@@ -32,6 +32,13 @@ mkdir -p build/docker
 docker compose run --rm --build j2534-driver
 ```
 
+For a debug build (`-Og -g`, symbols kept, so a crash in the DLL can be mapped to source lines),
+set `OPENDIAG_CONFIG=debug`. The package is then `build/docker/opendiag-j2534-driver-windows-x86-debug.zip`:
+
+```sh
+OPENDIAG_CONFIG=debug docker compose run --rm --build j2534-driver
+```
+
 The container runs the host tests, then builds and checks the Windows package
 once using its i686 MSVCRT MinGW cross-compiler. The resulting archive is
 `build/docker/opendiag-j2534-driver-windows-x86.zip`.

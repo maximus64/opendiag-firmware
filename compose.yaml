@@ -7,6 +7,8 @@ services:
     build:
       context: .
       dockerfile: j2534_driver/Dockerfile
+      args:
+        OPENDIAG_CONFIG: ${OPENDIAG_CONFIG:-release}
     platform: linux/amd64
     init: true
     entrypoint: ["bash", "j2534_driver/tools/docker_build.sh"]

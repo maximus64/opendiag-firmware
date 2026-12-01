@@ -18,5 +18,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     binutils-mingw-w64-i686=2.40-2+10.4 \
     && rm -rf /var/lib/apt/lists/*
 
+# release (default) or debug. A debug build uses -Og -g and keeps symbols, so a crash in the DLL can be
+# mapped to source lines. Set it with OPENDIAG_CONFIG=debug docker compose run --rm --build j2534-driver.
+ARG OPENDIAG_CONFIG=release
+ENV OPENDIAG_CONFIG=${OPENDIAG_CONFIG}
+
 WORKDIR /project
 COPY . .
