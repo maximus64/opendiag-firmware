@@ -1000,6 +1000,31 @@ static J2534_LONG setNativeConfig(J2534_ULONG endpoint, J2534_ULONG parameter, J
     return translate(backend.ioctl(endpoint, SET_CONFIG, &list, NULL));
 }
 
+// Opens the firmware's ISO-TP child for a flow-control filter and applies the channel's
+// ISO-TP settings to it. Used both when the filter is added and when a retime reopens it.
+static J2534_LONG connectEndpoint(Channel &channel, const IsoEndpoint &endpoint, J2534_ULONG &id) {
+    native::ISO15765_CHANNEL_DESCRIPTOR descriptor = {};
+    descriptor.LocalTxFlags = endpoint.pattern.TxFlags & ADDRESS_FLAGS;
+    descriptor.RemoteTxFlags = endpoint.flow.TxFlags;
+    memcpy(descriptor.LocalAddress, endpoint.pattern.Data, endpoint.pattern.DataSize);
+    memcpy(descriptor.RemoteAddress, endpoint.flow.Data, endpoint.flow.DataSize);
+    J2534_LONG status =
+        translate(backend.logicalConnect(channel.physical, ISO15765_LOGICAL, 0, &descriptor, &id));
+    if (status) {
+        return status;
+    }
+    for (std::map<J2534_ULONG, J2534_ULONG>::const_iterator config = channel.isoConfig.begin();
+         config != channel.isoConfig.end();
+         ++config) {
+        status = setNativeConfig(id, config->first, config->second);
+        if (status) {
+            backend.logicalDisconnect(id);
+            return status;
+        }
+    }
+    return STATUS_NOERROR;
+}
+
 static J2534_LONG drainEndpoint(Channel &channel, J2534_ULONG endpoint) {
     for (J2534_ULONG count = 0; count < MAX_RX_MESSAGES; ++count) {
         bool received = false;
@@ -1013,6 +1038,94 @@ static J2534_LONG drainEndpoint(Channel &channel, J2534_ULONG endpoint) {
     }
     channel.overflow = true;
     return STATUS_NOERROR;
+}
+
+// A transmission on a logical endpoint holds native state that the endpoint's
+// disconnect destroys, and a one-shot write still in flight has not finished. Either one
+// refuses the retime before anything is changed. Periodic and repeat messages on the
+// physical channel live in firmware scheduler state that a retime keeps.
+static bool transmissionsBlockRetime(const Channel &channel) {
+    for (std::map<J2534_ULONG, Transmission>::const_iterator entry = channel.transmissions.begin();
+         entry != channel.transmissions.end();
+         ++entry) {
+        bool logical = entry->second.endpoint != channel.physical;
+        if (entry->second.kind == TRANSMISSION_ONCE ? !entry->second.complete : logical) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The firmware refuses a CAN rate change while logical channels are open, and the
+// flow-control filters' ISO-TP endpoints are such channels. So the endpoints come down
+// for the change and each one that is not open is reopened afterwards under a new native
+// id, with its filters and ISO-TP settings carried over. A rate the firmware refuses
+// leaves the old rate in place and the endpoints are reopened on it.
+static J2534_LONG retimeCan(Channel &channel, J2534_ULONG rate) {
+    if (transmissionsBlockRetime(channel)) {
+        return ERR_CHANNEL_IN_USE;
+    }
+    std::map<J2534_ULONG, IsoEndpoint> saved = channel.logicalEndpoints;
+    J2534_LONG status = STATUS_NOERROR;
+    for (std::map<J2534_ULONG, IsoEndpoint>::const_iterator entry = saved.begin();
+         entry != saved.end();
+         ++entry) {
+        status = drainEndpoint(channel, entry->first);
+        if (!status) {
+            status = translate(backend.logicalDisconnect(entry->first));
+        }
+        if (status) {
+            break;
+        }
+        if (channel.lastReadEndpoint == entry->first) {
+            channel.lastReadEndpoint = 0;
+        }
+        channel.logicalEndpoints.erase(entry->first);
+    }
+    if (!status) {
+        native::SCONFIG config = {DATA_RATE, rate};
+        native::SCONFIG_LIST list = {1, &config};
+        status = translate(backend.ioctl(channel.physical, SET_CONFIG, &list, NULL));
+        if (!status) {
+            channel.baudrate = rate;
+        }
+    }
+    // Reopen whatever is closed, whatever the retime returned, so the filters survive a
+    // refused rate. Endpoints that stayed open were never closed and are skipped.
+    for (std::map<J2534_ULONG, IsoEndpoint>::const_iterator entry = saved.begin();
+         entry != saved.end();
+         ++entry) {
+        if (channel.logicalEndpoints.count(entry->first)) {
+            continue;
+        }
+        J2534_ULONG replacement = 0;
+        J2534_LONG restored = connectEndpoint(channel, entry->second, replacement);
+        if (restored) {
+            // A filter that cannot be reopened is removed rather than left pointing at a
+            // dead endpoint, so the client sees it as gone and must add it again.
+            for (std::map<J2534_ULONG, Filter>::iterator filter = channel.filters.begin();
+                 filter != channel.filters.end();) {
+                if (filter->second.endpoint == entry->first) {
+                    channel.filters.erase(filter++);
+                } else {
+                    ++filter;
+                }
+            }
+            if (!status) {
+                status = restored;
+            }
+            continue;
+        }
+        channel.logicalEndpoints[replacement] = entry->second;
+        for (std::map<J2534_ULONG, Filter>::iterator filter = channel.filters.begin();
+             filter != channel.filters.end();
+             ++filter) {
+            if (filter->second.endpoint == entry->first) {
+                filter->second.endpoint = replacement;
+            }
+        }
+    }
+    return status;
 }
 
 J2534_LONG PassThruStartMsgFilter(J2534_ULONG id,
@@ -1129,30 +1242,11 @@ J2534_LONG PassThruStartMsgFilter(J2534_ULONG id,
                 return status;
             }
         } else {
-            native::ISO15765_CHANNEL_DESCRIPTOR descriptor = {};
-            descriptor.LocalTxFlags = pattern->TxFlags & ADDRESS_FLAGS;
-            descriptor.RemoteTxFlags = flow->TxFlags;
-            memcpy(descriptor.LocalAddress, pattern->Data, pattern->DataSize);
-            memcpy(descriptor.RemoteAddress, flow->Data, flow->DataSize);
-            status = translate(backend.logicalConnect(channel->physical,
-                                                      ISO15765_LOGICAL,
-                                                      0,
-                                                      &descriptor,
-                                                      &filter.endpoint));
+            IsoEndpoint endpoint = {*pattern, *flow};
+            status = connectEndpoint(*channel, endpoint, filter.endpoint);
             if (status) {
                 return status;
             }
-            for (std::map<J2534_ULONG, J2534_ULONG>::const_iterator config =
-                     channel->isoConfig.begin();
-                 config != channel->isoConfig.end();
-                 ++config) {
-                status = setNativeConfig(filter.endpoint, config->first, config->second);
-                if (status) {
-                    backend.logicalDisconnect(filter.endpoint);
-                    return status;
-                }
-            }
-            IsoEndpoint endpoint = {*pattern, *flow};
             channel->logicalEndpoints[filter.endpoint] = endpoint;
         }
         filter.flow = *flow;
@@ -1323,6 +1417,14 @@ static J2534_LONG configurationIoctl(Channel &channel, J2534_ULONG id, void *inp
                 return ERR_NOT_SUPPORTED;
             }
             config.Value = pins;
+            continue;
+        }
+        if (id == SET_CONFIG && config.Parameter == DATA_RATE &&
+            (channel.protocol == CAN || channel.protocol == ISO15765)) {
+            J2534_LONG status = retimeCan(channel, config.Value);
+            if (status) {
+                return status;
+            }
             continue;
         }
         if (channel.protocol == ISO15765) {

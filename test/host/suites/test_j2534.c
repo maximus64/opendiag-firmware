@@ -3,6 +3,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_timer.h"
+#include "bus.h"
 #include "fake_board.h"
 #include "fake_bus.h"
 #include "fake_bus_tx_worker.h"
@@ -231,6 +232,142 @@ TEST(failed_send_produces_failed_indication) {
     TEST_ASSERT_EQUAL_INT(0, read_message(ch));
     TEST_ASSERT_EQUAL_INT(J2534_TX_FAILED, res.message.rx_status);
 }
+static uint32_t set_rate(uint32_t ch, uint32_t rate) {
+    command(opendiag_Request_ioctl_tag);
+    req.command.ioctl.target = ch;
+    req.command.ioctl.id = 2;
+    req.command.ioctl.config_count = 1;
+    req.command.ioctl.config[0] =
+        (opendiag_Config){.parameter = BUS_P_DATA_RATE, .value = rate};
+    return call();
+}
+static uint32_t data_rate(uint32_t ch) {
+    command(opendiag_Request_ioctl_tag);
+    req.command.ioctl.target = ch;
+    req.command.ioctl.id = 1;
+    req.command.ioctl.config_count = 1;
+    req.command.ioctl.config[0].parameter = BUS_P_DATA_RATE;
+    TEST_ASSERT_EQUAL_INT(0, call());
+    return res.config[0].value;
+}
+static void send_can_frame(uint32_t ch) {
+    queue(ch, J2534_CAN, 0, (uint8_t *)"\0\0\x07\xdf", 4);
+    TEST_ASSERT_EQUAL_INT(0, call());
+    j2534_core_poll();
+}
+TEST(physical_can_retime_reopens_the_bus_at_the_new_rate) {
+    uint32_t ch = connect_can_at(0, 250000);
+    TEST_ASSERT_EQUAL_INT(0, set_rate(ch, 500000));
+    TEST_ASSERT_EQUAL_INT(500000, fake_can_last_baud());
+    TEST_ASSERT_EQUAL_INT(500000, data_rate(ch));
+    send_can_frame(ch);
+    TEST_ASSERT_EQUAL_INT(1, fake_can_sent_count());
+}
+TEST(physical_can_retime_to_the_same_rate_does_not_touch_the_bus) {
+    uint32_t ch = connect_can_at(0, 500000);
+    uint32_t setups = fake_can_setup_count();
+    TEST_ASSERT_EQUAL_INT(0, set_rate(ch, 500000));
+    TEST_ASSERT_EQUAL_INT(setups, fake_can_setup_count());
+}
+TEST(physical_can_retime_refuses_a_rate_the_driver_cannot_run) {
+    uint32_t ch = connect_can_at(0, 500000);
+    uint32_t setups = fake_can_setup_count();
+    TEST_ASSERT_EQUAL_INT(J2534_VALUE, set_rate(ch, 400000));
+    TEST_ASSERT_EQUAL_INT(setups, fake_can_setup_count());
+    TEST_ASSERT_EQUAL_INT(500000, fake_can_last_baud());
+    TEST_ASSERT_EQUAL_INT(500000, data_rate(ch));
+}
+TEST(physical_can_retime_accepts_50k_and_1m) {
+    uint32_t ch = connect_can_at(0, 500000);
+    TEST_ASSERT_EQUAL_INT(0, set_rate(ch, 1000000));
+    TEST_ASSERT_EQUAL_INT(1000000, fake_can_last_baud());
+    TEST_ASSERT_EQUAL_INT(0, set_rate(ch, 50000));
+    TEST_ASSERT_EQUAL_INT(50000, fake_can_last_baud());
+}
+TEST(physical_can_retime_keeps_its_periodic_message_running) {
+    uint32_t ch = connect_can_at(0, 500000);
+    command(opendiag_Request_start_periodic_tag);
+    opendiag_Periodic *p = &req.command.start_periodic;
+    p->channel = ch;
+    p->interval_ms = 10;
+    p->has_message = true;
+    p->message.protocol = J2534_CAN;
+    p->message.data.size = 5;
+    memcpy(p->message.data.bytes, "\0\0\x07\xdf\x55", 5);
+    TEST_ASSERT_EQUAL_INT(0, call());
+    uint32_t id = res.id;
+    j2534_core_poll();
+    TEST_ASSERT_EQUAL_INT(0, set_rate(ch, 250000));
+    uint32_t sent = fake_can_sent_count();
+    fake_clock_advance_ms(10);
+    j2534_core_poll();
+    TEST_ASSERT_EQUAL_INT(sent + 1, fake_can_sent_count());
+    TEST_ASSERT_EQUAL_INT(250000, fake_can_last_baud());
+    command(opendiag_Request_stop_periodic_tag);
+    req.command.stop_periodic = (opendiag_Object){ch, id};
+    TEST_ASSERT_EQUAL_INT(0, call());
+}
+TEST(physical_can_retime_is_refused_while_a_logical_channel_is_open) {
+    uint32_t ch = connect_can_at(0, 500000);
+    uint32_t child = logical(ch, false);
+    uint32_t setups = fake_can_setup_count();
+    TEST_ASSERT_EQUAL_INT(J2534_CONFLICT, set_rate(ch, 250000));
+    TEST_ASSERT_EQUAL_INT(setups, fake_can_setup_count());
+    TEST_ASSERT_EQUAL_INT(500000, fake_can_last_baud());
+    TEST_ASSERT_EQUAL_INT(J2534_EMPTY, read_message(child));
+}
+TEST(physical_can_retime_that_fails_to_come_up_rolls_back_to_the_old_rate) {
+    uint32_t ch = connect_can_at(0, 500000);
+    fake_can_fail_next_setups(1);
+    TEST_ASSERT_EQUAL_INT(J2534_VALUE, set_rate(ch, 250000));
+    TEST_ASSERT_TRUE(fake_can_is_up());
+    TEST_ASSERT_EQUAL_INT(500000, fake_can_last_baud());
+    TEST_ASSERT_EQUAL_INT(500000, data_rate(ch));
+    send_can_frame(ch);
+    TEST_ASSERT_EQUAL_INT(1, fake_can_sent_count());
+}
+TEST(physical_can_retime_that_cannot_roll_back_leaves_the_channel_closed) {
+    uint32_t ch = connect_can_at(0, 500000);
+    fake_can_fail_next_setups(2);
+    TEST_ASSERT_EQUAL_INT(J2534_FAILED, set_rate(ch, 250000));
+    TEST_ASSERT_FALSE(fake_can_is_up());
+    TEST_ASSERT_EQUAL_INT(J2534_CHANNEL, read_message(ch));
+    queue(ch, J2534_CAN, 0, (uint8_t *)"\0\0\x07\xdf", 4);
+    TEST_ASSERT_EQUAL_INT(J2534_CHANNEL, call());
+    command(opendiag_Request_disconnect_tag);
+    req.command.disconnect.id = ch;
+    TEST_ASSERT_EQUAL_INT(0, call());
+}
+TEST(physical_can_retime_drops_a_queued_write_that_never_reached_the_bus) {
+    uint32_t ch = connect_can_at(0, 500000);
+    queue(ch, J2534_CAN, 0, (uint8_t *)"\0\0\x07\xdf", 4);
+    TEST_ASSERT_EQUAL_INT(0, call());
+    TEST_ASSERT_EQUAL_INT(0, set_rate(ch, 250000));
+    j2534_core_poll();
+    TEST_ASSERT_EQUAL_INT(0, fake_can_sent_count());
+    send_can_frame(ch);
+    TEST_ASSERT_EQUAL_INT(1, fake_can_sent_count());
+}
+TEST(physical_can_retime_waits_for_a_pending_frame_before_closing_the_bus) {
+    uint32_t ch = connect_can_at(0, 500000);
+    fake_bus_tx_hold(true);
+    queue(ch, J2534_CAN, 0, (uint8_t *)"\0\0\x07\xdf", 4);
+    TEST_ASSERT_EQUAL_INT(0, call());
+    j2534_core_poll();
+    uint32_t setups = fake_can_setup_count();
+    /* The held frame has not finished, so its transmit worker cannot be freed
+     * yet. */
+    TEST_ASSERT_EQUAL_INT(J2534_TIMEOUT, set_rate(ch, 250000));
+    TEST_ASSERT_EQUAL_INT(setups, fake_can_setup_count());
+    TEST_ASSERT_EQUAL_INT(500000, data_rate(ch));
+    fake_bus_tx_hold(false);
+    TEST_ASSERT_EQUAL_INT(0, set_rate(ch, 250000));
+    TEST_ASSERT_EQUAL_INT(250000, fake_can_last_baud());
+    uint32_t sent = fake_can_sent_count();
+    send_can_frame(ch);
+    TEST_ASSERT_EQUAL_INT(sent + 1, fake_can_sent_count());
+}
+
 TEST(invalid_can_identifiers_and_protocols_are_rejected) {
     uint32_t ch = connect_can(0);
     queue(ch, J2534_CAN, 0, (const uint8_t *)"\0\0\x08\x00", 4);

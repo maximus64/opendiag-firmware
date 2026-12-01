@@ -38,6 +38,7 @@ static struct {
     bool fail_next_send;
     int fail_countdown; /* Fail this many sends from now; 0 for none. */
     bool fail_setup;
+    int fail_setups; /* Fail this many setups from now, then succeed again. */
     void (*lifecycle_hook)(void);
     int confirmed_send_error;
     uint32_t tx_end_lag_us; /* How long before the send returns a frame ends. */
@@ -159,6 +160,10 @@ esp_err_t can_bus_setup(int baud_rate) {
     if (g.lifecycle_hook)
         g.lifecycle_hook();
 
+    if (g.fail_setups > 0) {
+        g.fail_setups--;
+        return ESP_FAIL;
+    }
     if (g.fail_setup) {
         return ESP_FAIL;
     }
@@ -170,6 +175,8 @@ esp_err_t can_bus_setup(int baud_rate) {
 }
 
 void fake_can_fail_setup(bool fail) { g.fail_setup = fail; }
+
+void fake_can_fail_next_setups(int count) { g.fail_setups = count; }
 
 void fake_can_on_lifecycle(void (*hook)(void)) { g.lifecycle_hook = hook; }
 

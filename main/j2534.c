@@ -6,6 +6,7 @@
 #include "esp_app_desc.h"
 #include "esp_timer.h"
 #include "board.h"
+#include "can_rate.h"
 #include "isotp.h"
 #include "j2534.pb.h"
 #include "j2534_scheduler.h"
@@ -1008,8 +1009,7 @@ static uint32_t connect_channel(const opendiag_Connect *req) {
         pin1 = 6;
         pin2 = 14;
         allowed = J2534_29BIT | J2534_CAN_BOTH | J2534_CONNECT_LISTEN_ONLY;
-        if (rate != 50000 && rate != 125000 && rate != 250000 &&
-            rate != 500000 && rate != 1000000)
+        if (!can_rate_supported(rate))
             return J2534_BAUD;
 
         break;
@@ -1255,6 +1255,60 @@ static uint32_t configure_logical(channel_t *channel, bool set, uint32_t param,
     return J2534_OK;
 }
 
+/**
+ * @brief Retime the physical CAN channel to @p rate.
+ *
+ * The TWAI node takes its rate at install, so the bus is closed and reopened.
+ * Logical channels cannot follow that, so the change is refused while any is
+ * open rather than dropping them the way disconnect does. A failed bring-up is
+ * rolled back to the old rate; only a failed rollback leaves the channel down,
+ * and then the client has to disconnect.
+ */
+static uint32_t retime_can(channel_t *channel, uint32_t rate) {
+    if (rate == channel->rate)
+        return J2534_OK;
+    if (!can_rate_supported(rate))
+        return J2534_VALUE;
+    for (unsigned i = 0; i < CHANNELS; i++)
+        if (channels[i].parent == channel->id)
+            return J2534_CONFLICT;
+
+    cancel_channel_tx(channel);
+    if (channel->pending.kind != TX_NONE) {
+        /* Closing the bus frees its transmit worker, and with it the result of
+         * a cancelled frame. Left unsettled, the pending record would block
+         * every later send, so settle it while the bus is still up. */
+        int rc = vif_bus_tx_wait(VIF_OWNER_LINK, VIF_BUS_CAN);
+        if (rc)
+            return bus_error(rc);
+        collect_bus_tx(channel);
+    }
+    /* Queued writes never reached the bus; fail them as link-down does. */
+    if (channel->tx_len)
+        tx_done(channel, false);
+
+    vif_bus_cfg_t cfg = {.bitrate = rate,
+                         .manual_recovery = true,
+                         .listen_only =
+                             !!(channel->flags & J2534_CONNECT_LISTEN_ONLY)};
+
+    if (vif_bus_open(VIF_OWNER_LINK, VIF_BUS_CAN, &cfg) == ESP_OK) {
+        channel->rate = rate;
+        /* Frames from the old rate must not reach the client. */
+        channel->rx_head = channel->rx_used = 0;
+        channel->overflow = false;
+        channel->rx_drained = true;
+        return J2534_OK;
+    }
+    cfg.bitrate = channel->rate;
+    if (vif_bus_open(VIF_OWNER_LINK, VIF_BUS_CAN, &cfg) == ESP_OK)
+        return J2534_VALUE;
+
+    /* The bus is closed, so the channel is not live: every call on it returns
+     * J2534_CHANNEL until the client disconnects. */
+    return J2534_FAILED;
+}
+
 static uint32_t configure_channel(channel_t *channel, bool set, uint32_t param,
                                   uint32_t *value) {
     if (channel->parent)
@@ -1283,8 +1337,7 @@ static uint32_t configure_channel(channel_t *channel, bool set, uint32_t param,
             *value = channel->rate;
             return J2534_OK;
         }
-        /* Reconnect to retime without disturbing active logical channels. */
-        return *value == channel->rate ? J2534_OK : J2534_VALUE;
+        return retime_can(channel, *value);
     }
     int rc =
         set ? vif_bus_param_set(VIF_OWNER_LINK, channel->bus, param, *value)

@@ -16,6 +16,7 @@ from run_tests import (Server, add_library_arguments, add_shard_arguments, confi
 
 LIBRARIES = None
 U32 = c.c_uint32
+GET_CONFIG, SET_CONFIG, DATA_RATE = 1, 2, 1
 
 
 class Message(c.Structure):
@@ -43,6 +44,16 @@ def filter_message(data, tx_flags):
     return result
 
 
+class SCONFIG(c.Structure):
+    _pack_ = 1
+    _fields_ = [("Parameter", U32), ("Value", U32)]
+
+
+class SCONFIG_LIST(c.Structure):
+    _pack_ = 1
+    _fields_ = [("NumOfParams", U32), ("ConfigPtr", c.POINTER(SCONFIG))]
+
+
 class Session:
     def __init__(self, library, protocol, flags=None):
         self.api = c.CDLL(str(library))
@@ -54,6 +65,7 @@ class Session:
             "PassThruWriteMsgs": [U32, c.POINTER(Message), c.POINTER(U32), U32],
             "PassThruStartMsgFilter": [U32, U32, c.POINTER(Message), c.POINTER(Message), c.POINTER(Message), c.POINTER(U32)],
             "PassThruStopMsgFilter": [U32, U32],
+            "PassThruStartPeriodicMsg": [U32, c.POINTER(Message), c.POINTER(U32), U32],
             "PassThruIoctl": [U32, U32, c.c_void_p, c.c_void_p],
         }
         for name, types in signatures.items():
@@ -80,6 +92,24 @@ class Session:
         status = self.api.PassThruStartMsgFilter(self.channel, 3, c.byref(mask), c.byref(pattern),
                                                  c.byref(flow), c.byref(identifier))
         return status, identifier.value
+
+    def start_periodic(self, sent, interval):
+        identifier = U32()
+        status = self.api.PassThruStartPeriodicMsg(self.channel, c.byref(sent),
+                                                   c.byref(identifier), interval)
+        return status, identifier.value
+
+    def set_data_rate(self, rate):
+        return self.config(SET_CONFIG, rate)[0]
+
+    def get_data_rate(self):
+        return self.config(GET_CONFIG)
+
+    def config(self, operation, value=0):
+        entry = SCONFIG(DATA_RATE, value)
+        request = SCONFIG_LIST(1, c.pointer(entry))
+        status = self.api.PassThruIoctl(self.channel, operation, c.byref(request), None)
+        return status, entry.Value
 
     def write(self, sent=None, timeout=1000):
         sent = sent or message()
@@ -166,6 +196,71 @@ class LegacyIOTests(unittest.TestCase):
                 # ERR_NOT_SUPPORTED; a 05.00 logical channel cannot express several identifiers.
                 self.assertEqual(session.start_filter(mask, pattern, flow), (1, 0))
                 self.assertEqual(operations, [])
+
+    def rate_peer(self, refuse=False):
+        # Tracks what the firmware would hold: open ISO-TP children, and the CAN rate. A rate
+        # change with a child open is refused the way the firmware refuses it (ERR_CHANNEL_IN_USE).
+        state = {"rate": 500000, "children": set()}
+
+        def customize(peer, request, response):
+            name = request.WhichOneof("command")
+            if name == "logical_connect":
+                state["children"].add(response.id)
+            elif name == "logical_disconnect":
+                state["children"].discard(request.logical_disconnect.id)
+            elif name == "ioctl" and request.ioctl.config and request.ioctl.config[0].parameter == DATA_RATE:
+                if request.ioctl.id == GET_CONFIG:
+                    response.config[0].value = state["rate"]
+                elif state["children"]:
+                    response.status = 0x14
+                elif refuse:
+                    response.status = 5
+                else:
+                    state["rate"] = request.ioctl.config[0].value
+
+        return state, customize
+
+    def test_retime_reopens_the_flow_filter_at_the_new_rate(self):
+        state, customize = self.rate_peer()
+        with self.session(customize=customize) as (session, operations):
+            session.flow()
+            operations.clear()
+            self.assertEqual(session.set_data_rate(250000), 0)
+            self.assertEqual(state["rate"], 250000)
+            self.assertEqual(session.get_data_rate(), (0, 250000))
+            lifecycle = [op for op in operations if op in ("logical_disconnect", "logical_connect")]
+            self.assertEqual(lifecycle, ["logical_disconnect", "logical_connect"])
+            self.assertEqual(len(state["children"]), 1)
+            self.assertEqual(session.write(), (0, 1))
+
+    def test_retime_is_refused_while_an_isotp_periodic_message_runs(self):
+        state, customize = self.rate_peer()
+        with self.session(customize=customize) as (session, operations):
+            session.flow()
+            status, _ = session.start_periodic(message(), 100)
+            self.assertEqual(status, 0)
+            operations.clear()
+            self.assertEqual(session.set_data_rate(250000), 0x14)
+            self.assertEqual(state["rate"], 500000)
+            self.assertNotIn("logical_disconnect", operations)
+            self.assertEqual(len(state["children"]), 1)
+
+    def test_a_rate_the_firmware_refuses_keeps_the_old_rate_and_the_flow_filter(self):
+        state, customize = self.rate_peer(refuse=True)
+        with self.session(customize=customize) as (session, _):
+            session.flow()
+            self.assertEqual(session.set_data_rate(250000), 5)
+            self.assertEqual(state["rate"], 500000)
+            self.assertEqual(len(state["children"]), 1)
+            self.assertEqual(session.write(), (0, 1))
+
+    def test_physical_can_retime_takes_no_endpoint_work(self):
+        state, customize = self.rate_peer()
+        with self.session(protocol=5, customize=customize) as (session, operations):
+            self.assertEqual(session.set_data_rate(250000), 0)
+            self.assertEqual(session.get_data_rate(), (0, 250000))
+            self.assertNotIn("logical_disconnect", operations)
+            self.assertNotIn("logical_connect", operations)
 
     def test_single_endpoint_buses_do_not_probe_or_drain_past_requested_message(self):
         for protocol in (1, 2, 3, 5):

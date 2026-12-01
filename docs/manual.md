@@ -310,10 +310,19 @@ applications**. That covers nearly all J2534 software. A native 64-bit applicati
 
 | J2534 protocol | Baud rates |
 | --- | --- |
-| CAN, ISO 15765 | 50k, 125k, 250k, 500k, 1M |
+| CAN, ISO 15765 | 50k, 125k, 250k, 500k, 1M (the J2534 05.00 CAN list is 125k, 250k, 500k; 50k and 1M are extra) |
 | J1850 PWM | 41.6k |
 | J1850 VPW | 10.4k |
 | ISO 9141, ISO 14230 | K-Line, with L-Line on pin 15 unless the application asks for K-only |
+
+An application can change the CAN bit rate after connecting, with `SET_CONFIG` on `DATA_RATE` for
+the physical channel. The adapter closes and reopens the bus at the new rate, so frames in flight
+at the change are dropped. The change is refused while an ISO-TP logical channel is open on that
+bus, which the application must disconnect first. Periodic messages on the physical channel keep
+running at the new rate. A rate the adapter can't run leaves the old rate in place. If the bus
+can't be brought back at either rate, the channel is closed and the application must disconnect.
+On 04.04, the shim reopens its flow-control filters around the change. A periodic or repeat message
+sent on an ISO-TP channel refuses it, so stop that message first.
 
 Battery voltage reads, programming voltage on the connector pins, and periodic messages are
 supported. This is a working subset of J2534, not a certified implementation. SCI isn't supported.
