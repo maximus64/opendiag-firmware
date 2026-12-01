@@ -163,9 +163,10 @@ class Session:
         return result
 
     def ioctl(self, operation, source=None, output=None, channel=None):
-        return self.api.PassThruIoctl(self.channel if channel is None else channel, operation,
-                                     None if source is None else c.byref(source),
-                                     None if output is None else c.byref(output))
+        return self.api.PassThruIoctl(
+            self.channel if channel is None else channel, operation,
+            None if source is None else c.byref(source),
+            None if output is None else c.byref(output))
 
     def start(self, setup=None):
         setup = self.setup() if setup is None else setup
@@ -183,8 +184,8 @@ class Session:
 
     def periodic(self, data=REQUEST, interval=100):
         message, identifier = self.message(data), U32()
-        require_success(self.api.PassThruStartPeriodicMsg(self.channel, c.byref(message),
-                                                        c.byref(identifier), interval), "StartPeriodicMsg")
+        require_success(self.api.PassThruStartPeriodicMsg(
+            self.channel, c.byref(message), c.byref(identifier), interval), "StartPeriodicMsg")
         return identifier.value
 
     def filter(self, kind=1):
@@ -454,8 +455,8 @@ class RepeatMessageTests(ContractTests):
 
     def test_mask_ignores_bits_and_extra_received_bytes(self):
         with self.session() as (session, firmware):
-            identifier = session.start(session.setup(mask=b"\xff\xff\xff\xf0\x00",
-                                                    pattern=bytes.fromhex("48 6b 10 40 00")))
+            identifier = session.start(session.setup(
+                mask=b"\xff\xff\xff\xf0\x00", pattern=bytes.fromhex("48 6b 10 40 00")))
             firmware.inject(bytes.fromhex("48 6b 10 4f ab cd"))
             firmware.advance(101)
             self.assertEqual(session.query(identifier), 0)
@@ -720,7 +721,8 @@ class IntegrationTests(ContractTests):
             return Peer
 
         for version in ("0404", "0500"):
-            with self.subTest(version=version), self.session(version=version, peer_factory=old_peer) as (session, firmware):
+            with self.subTest(version=version), \
+                    self.session(version=version, peer_factory=old_peer) as (session, firmware):
                 parameters = (Parameter * 2)(Parameter(8, 99, 99), Parameter(9, 99, 99))
                 self.assertEqual(session.ioctl(0x800d, U32(3), ParameterList(2, parameters),
                                                channel=session.device.value), 0)
@@ -749,7 +751,8 @@ class IntegrationTests(ContractTests):
                             return response
                     return Peer
 
-                with self.subTest(version=version, command=command), self.session(version=version, peer_factory=dropping_peer) as (session, firmware):
+                with self.subTest(version=version, command=command), \
+                        self.session(version=version, peer_factory=dropping_peer) as (session, firmware):
                     source = session.setup() if operation == START_REPEAT else U32(session.start())
                     result = U32(0x12345678)
                     self.assertEqual(session.ioctl(operation, source, result if operation == START_REPEAT else None), 8)
@@ -930,8 +933,9 @@ class IntegrationTests(ContractTests):
     def test_iso_filter_removal_preserves_previously_queued_responses(self):
         with self.session(6) as (session, firmware):
             filter_id = session.flow_filter()
-            identifier = session.start(session.setup(request=bytes.fromhex("00 00 07 e0 01 00"),
-                                                       pattern=bytes.fromhex("00 00 07 e8 41 00")))
+            identifier = session.start(session.setup(
+                request=bytes.fromhex("00 00 07 e0 01 00"),
+                pattern=bytes.fromhex("00 00 07 e8 41 00")))
             status, count, data, flags = session.read()
             self.assertEqual((status, count, flags & 9), (0, 1, 9))
             response = bytes.fromhex("00 00 07 e8 41 01")
@@ -943,8 +947,9 @@ class IntegrationTests(ContractTests):
     def test_iso_filter_recreation_reuses_endpoint_and_discards_hidden_responses(self):
         with self.session(6) as (session, firmware):
             session.flow_filter()
-            identifier = session.start(session.setup(request=bytes.fromhex("00 00 07 e0 01 00"),
-                                                       pattern=bytes.fromhex("00 00 07 e8 41 00")))
+            identifier = session.start(session.setup(
+                request=bytes.fromhex("00 00 07 e0 01 00"),
+                pattern=bytes.fromhex("00 00 07 e8 41 00")))
             status, count, data, flags = session.read()
             self.assertEqual((status, count, data, flags & 9),
                              (0, 1, bytes.fromhex("00 00 07 e0"), 9))
@@ -979,9 +984,9 @@ class IntegrationTests(ContractTests):
                 self.assertEqual(api(physical, 0x200, 0, c.byref(descriptor), c.byref(channel)), 0)
                 channels.append(channel.value)
             session.channel, session.protocol = channels[0], 0x200
-            identifier = session.start(session.setup(condition=WHILE_MATCH,
-                                                       request=bytes.fromhex("00 00 07 e0 01 00"),
-                                                       pattern=bytes.fromhex("00 00 07 e8 41 00")))
+            identifier = session.start(session.setup(
+                condition=WHILE_MATCH, request=bytes.fromhex("00 00 07 e0 01 00"),
+                pattern=bytes.fromhex("00 00 07 e8 41 00")))
             firmware.inject(bytes.fromhex("00 00 07 e9 02 41 00"), protocol=5)
             self.assertEqual(session.query(identifier), 1)
             firmware.inject(bytes.fromhex("00 00 07 e8 02 41 01"), protocol=5)
@@ -990,7 +995,8 @@ class IntegrationTests(ContractTests):
     def test_legacy_repeat_conditions_observe_other_iso_peers_on_the_channel(self):
         for condition in (UNTIL_MATCH, WHILE_MATCH):
             for remove_filter in (False, True):
-                with self.subTest(condition=condition, remove_filter=remove_filter), self.session(6) as (session, firmware):
+                with self.subTest(condition=condition, remove_filter=remove_filter), \
+                        self.session(6) as (session, firmware):
                     session.flow_filter()
                     other_filter = session.flow_filter(receive=0x7e9, transmit=0x7e1)
                     setup = session.setup(condition=condition,
@@ -1014,8 +1020,9 @@ class IntegrationTests(ContractTests):
             session.flow_filter(receive=0x7e9, transmit=0x7e1)
             for index in range(10):
                 address = 0x7e0 + index % 2
-                session.start(session.setup(request=address.to_bytes(4, "big") + b"\x01\x00",
-                                             pattern=(address + 8).to_bytes(4, "big") + b"\x41\x00"))
+                session.start(session.setup(
+                    request=address.to_bytes(4, "big") + b"\x01\x00",
+                    pattern=(address + 8).to_bytes(4, "big") + b"\x41\x00"))
             setup = session.setup(request=bytes.fromhex("00 00 07 e0 01 00"),
                                   pattern=bytes.fromhex("00 00 07 e8 41 00"))
             self.assertEqual(session.ioctl(START_REPEAT, setup, U32()), EXCEEDED_LIMIT)

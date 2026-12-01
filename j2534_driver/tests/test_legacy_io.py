@@ -63,7 +63,10 @@ class Session:
             "PassThruConnect": [U32, U32, U32, U32, c.POINTER(U32)],
             "PassThruReadMsgs": [U32, c.POINTER(Message), c.POINTER(U32), U32],
             "PassThruWriteMsgs": [U32, c.POINTER(Message), c.POINTER(U32), U32],
-            "PassThruStartMsgFilter": [U32, U32, c.POINTER(Message), c.POINTER(Message), c.POINTER(Message), c.POINTER(U32)],
+            "PassThruStartMsgFilter": [
+                U32, U32, c.POINTER(Message), c.POINTER(Message), c.POINTER(Message),
+                c.POINTER(U32),
+            ],
             "PassThruStopMsgFilter": [U32, U32],
             "PassThruStartPeriodicMsg": [U32, c.POINTER(Message), c.POINTER(U32), U32],
             "PassThruIoctl": [U32, U32, c.c_void_p, c.c_void_p],
@@ -76,7 +79,9 @@ class Session:
         assert self.api.PassThruOpen(None, c.byref(self.device)) == 0
         if flags is None:
             flags = 0x100 if protocol in (5, 6) else 0x1000 if protocol == 3 else 0
-        assert self.api.PassThruConnect(self.device, protocol, flags, 500000, c.byref(self.channel)) == 0
+        status = self.api.PassThruConnect(
+            self.device, protocol, flags, 500000, c.byref(self.channel))
+        assert status == 0
 
     def flow(self, address=0x18DA11F1):
         mask, pattern, flow = message(), message(address=address + 1), message(address=address)
@@ -187,7 +192,8 @@ class LegacyIOTests(unittest.TestCase):
             ("extended address byte free", 0x180, b"\xff\xff\xff\xff\x00"),
         )
         for name, tx_flags, mask_bytes in cases:
-            with self.subTest(name), self.session(flags=0x100 if tx_flags & 0x100 else 0) as (session, operations):
+            flags = 0x100 if tx_flags & 0x100 else 0
+            with self.subTest(name), self.session(flags=flags) as (session, operations):
                 size = len(mask_bytes)
                 mask = filter_message(mask_bytes, tx_flags)
                 pattern = filter_message(bytes(size), tx_flags)
@@ -208,7 +214,8 @@ class LegacyIOTests(unittest.TestCase):
                 state["children"].add(response.id)
             elif name == "logical_disconnect":
                 state["children"].discard(request.logical_disconnect.id)
-            elif name == "ioctl" and request.ioctl.config and request.ioctl.config[0].parameter == DATA_RATE:
+            elif (name == "ioctl" and request.ioctl.config
+                    and request.ioctl.config[0].parameter == DATA_RATE):
                 if request.ioctl.id == GET_CONFIG:
                     response.config[0].value = state["rate"]
                 elif state["children"]:
@@ -460,4 +467,5 @@ if __name__ == "__main__":
     add_shard_arguments(parser)
     args, remaining = parser.parse_known_args()
     LIBRARIES = args.native.resolve(), args.legacy.resolve()
-    sys.exit(sharded_main(__file__, ["--native", str(LIBRARIES[0]), "--legacy", str(LIBRARIES[1])], remaining, args))
+    libraries = ["--native", str(LIBRARIES[0]), "--legacy", str(LIBRARIES[1])]
+    sys.exit(sharded_main(__file__, libraries, remaining, args))

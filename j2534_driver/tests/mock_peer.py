@@ -3,6 +3,7 @@
 
 import argparse
 from collections import deque
+import importlib
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ import zlib
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, os.environ.get("OPENDIAG_TEST_PROTO_DIR", str(REPO / "protocol")))
-import j2534_pb2 as pb
+pb = importlib.import_module("j2534_pb2")
 
 HEADER = struct.Struct("<4sBBHIHH")
 
@@ -238,7 +239,6 @@ class Peer:
             connection.sendall(frame[11:])
             if fault == 0xff06:
                 return
-
 
 
 class LegacyPeer(Peer):

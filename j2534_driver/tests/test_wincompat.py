@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Exercise the binary gate on synthetic PE files, using only the native host."""
 from pathlib import Path
+import importlib
 import struct
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from check_wincompat import inspect
+inspect = importlib.import_module("check_wincompat").inspect
 
 
 def image():
