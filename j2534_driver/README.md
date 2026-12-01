@@ -103,3 +103,25 @@ current firmware, so install DLLs built from the same tree.
 
 Logging is off by default. Enable it in the Windows utility or set `Enabled=1` under `[logging]`.
 If the user log directory cannot be created, logs go beside the library.
+
+## References
+
+The two DLLs follow different revisions of the SAE J2534 specification:
+
+| Header | DLL | Specification |
+| --- | --- | --- |
+| `include/j2534.h` | `opendiag32.dll` (05.00 API) | SAE J2534-1 Rev 05.00 |
+| `include/j2534_0404.h` | `odg40432.dll` (04.04 API) | SAE J2534-1 Rev DEC2004 (base API) |
+| `include/j2534_0404.h`, J2534-2 section | `odg40432.dll` | SAE J2534-2 (IDs `0x8000`-`0xFFFF`) |
+
+The 04.04 header's J2534-2 section holds the repeat-message, device-info, protocol-info and
+`J1962_PINS` IDs. The 05.00 header defines the same IDs in its own block.
+
+Sources:
+
+- SAE J2534-1 Recommended Practice, Rev DEC2004 (API 04.04): [SAE Mobilus](https://saemobilus.sae.org/standards/j25341_200412-recommended-practice-pass-thru-vehicle-programming).
+  A third-party copy was used to check the GET_CONFIG parameter names and IDs: [netcult.ch](https://netcult.ch/elmue/HUD%20ECU%20Hacker/J2534%20PassThrough.pdf).
+- SAE J2534-1 Recommended Practice, Rev 05.00 (January 2022): [SAE](https://www.sae.org/standards/content/J2534-1_5_00).
+- SAE J2534-2 Optional Pass-Thru Features (December 2020): [SAE Mobilus](https://saemobilus.sae.org/content/j2534-2_202012/).
+  The repeat-message, device-info, protocol-info and `J1962_PINS` IDs in the J2534-2 section are not yet checked against this document.
+- SAE J2534 Recommended Practice, February 2002 (API 02.02): not referenced by the headers, but the source of the 02.02 `PASSTHRU_MSG` layout that the wrapper project uses.
