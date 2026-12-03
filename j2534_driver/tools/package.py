@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """Create one deterministic Windows driver ZIP from checked build artifacts."""
 import argparse
 import datetime

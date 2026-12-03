@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """Derive the driver version from the repository tag, as the firmware's PROJECT_VER does."""
 import argparse
 from pathlib import Path

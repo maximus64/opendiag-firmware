@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """04.04 I/O contracts and wire-operation budgets through the actual shared libraries."""
 import argparse
 from contextlib import contextmanager

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """Build and run native host contract tests against isolated loopback peers."""
 import argparse
 import concurrent.futures

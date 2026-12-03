@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """Check PE architecture, loader requirements, named imports and J2534 exports, per architecture."""
 import argparse
 import hashlib

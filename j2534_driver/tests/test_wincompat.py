@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """Exercise the binary gate on synthetic PE files, using only the native host."""
 from pathlib import Path
 import importlib

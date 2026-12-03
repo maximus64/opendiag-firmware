@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """Repeat-message acceptance tests through actual DLLs and the firmware core.
 
 The transport peer dispatches into the real firmware core. See
