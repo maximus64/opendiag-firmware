@@ -35,7 +35,21 @@ static const uint8_t bus_reply[10] = {0x48, 0x6B, 0x10, 0x41, 0x00,
 TEST(a_request_without_a_protocol_starts_a_search) {
     elm_echo_off();
 
-    TEST_ASSERT_EQUAL_STRING(SEARCHING "NO DATA\r" ELM_PROMPT,
+    TEST_ASSERT_EQUAL_STRING(SEARCHING "UNABLE TO CONNECT\r" ELM_PROMPT,
+                             elm_ask("0100\r"));
+}
+
+TEST(a_failed_search_is_unable_to_connect_however_the_last_bus_failed) {
+    /* J1850 VPW is the last bus a search tries. A bench with no J1850 wiring
+     * cannot transmit there at all, which used to come out as "?" - the reply
+     * for a command that was not understood - where a silent last bus came
+     * out as NO DATA. The request was understood and nothing was found, and
+     * the datasheet's word for that is UNABLE TO CONNECT, whichever bus was
+     * last and however it failed. */
+    elm_echo_off();
+    fake_bus_fail_next_send(FAKE_BUS_J1850_VPW);
+
+    TEST_ASSERT_EQUAL_STRING(SEARCHING "UNABLE TO CONNECT\r" ELM_PROMPT,
                              elm_ask("0100\r"));
 }
 
@@ -81,7 +95,7 @@ TEST(a_second_request_after_a_failed_search_searches_again) {
      * the session because of one such moment is one the user has to power
      * cycle. The datasheet expects to see it try again: "Subsequent OBD
      * requests may show 'SEARCHING'". */
-    TEST_ASSERT_EQUAL_STRING(SEARCHING "NO DATA\r" ELM_PROMPT,
+    TEST_ASSERT_EQUAL_STRING(SEARCHING "UNABLE TO CONNECT\r" ELM_PROMPT,
                              elm_ask("0100\r"));
     TEST_ASSERT_EQUAL_INT(2 * CAN_PROTOCOLS_IN_A_SEARCH,
                           fake_can_setup_count());
@@ -206,7 +220,7 @@ TEST(a_search_that_found_nothing_is_tried_again_on_the_next_request) {
     elm_ok("ATSP0\r");
 
     /* Nothing staged anywhere, so the first search finds nothing. */
-    TEST_ASSERT_EQUAL_STRING("SEARCHING...\rNO DATA\r" ELM_PROMPT,
+    TEST_ASSERT_EQUAL_STRING("SEARCHING...\rUNABLE TO CONNECT\r" ELM_PROMPT,
                              elm_ask("0100\r"));
 
     /* The vehicle wakes up. A failed search must not latch the adapter into
@@ -430,7 +444,7 @@ TEST(a_vehicle_that_wakes_up_after_a_failed_fallback_is_still_found) {
 
     /* Nothing staged, so the named protocol and the search behind it both
      * come back empty. */
-    TEST_ASSERT_EQUAL_STRING(SEARCHING "NO DATA\r" ELM_PROMPT,
+    TEST_ASSERT_EQUAL_STRING(SEARCHING "UNABLE TO CONNECT\r" ELM_PROMPT,
                              elm_ask("0100\r"));
 
     /* The vehicle wakes up. A failed fallback leaves the session knowing no

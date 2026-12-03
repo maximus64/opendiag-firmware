@@ -473,6 +473,27 @@ static esp_err_t elm327_reset(elm327_ctx_t *e) {
     return ESP_OK;
 }
 
+/**
+ * @name Results of an AT command helper and of a bus setup call
+ *
+ * 0 is success and every other value is negative. The callers only test for
+ * non-zero (a failed AT command answers "?"), so these say why, in the code
+ * and in the log, and do not select a reply; bus transfers have their own
+ * results, ELM327_XFER_*, further down.
+ * @{
+ */
+/** The argument is not in a form the command takes (wrong length, a digit
+ * that is not hex where one is needed, a value out of range). */
+#define ELM327_AT_BAD_ARG (-1)
+/** The digits of a numeric argument did not parse as hex. */
+#define ELM327_AT_BAD_HEX (-2)
+/** The argument was fine and the adapter refused it (vif would not set the
+ * pin). */
+#define ELM327_AT_REFUSED (-3)
+/** A bus could not be released, opened or initialised. */
+#define ELM327_BUS_FAILED (-1)
+/** @} */
+
 #define VOLTAGE_PIN_OFF 0xffffffff
 #define VOLTAGE_SHORT_TO_GROUND 0xfffffffe
 
@@ -490,12 +511,12 @@ static int at_set_programing_voltage(elm327_ctx_t *e, const char *arg) {
 
     pin = hex_char_to_int(arg[0]);
     if (pin < 0) {
-        return -1;
+        return ELM327_AT_BAD_ARG;
     }
 
     rc = hex_string_to_u32_be(&arg[1], 8, &voltage);
     if (rc) {
-        return -2;
+        return ELM327_AT_BAD_HEX;
     }
 
     ESP_LOGI(TAG, "Set Programming Voltage: pin=%d voltage=0x%08" PRIx32, pin,
@@ -510,24 +531,24 @@ static int at_set_programing_voltage(elm327_ctx_t *e, const char *arg) {
     }
 
     if (vif_pin_set(VIF_OWNER_LINK, pin, mode, voltage) != ESP_OK) {
-        return -3;
+        return ELM327_AT_REFUSED;
     }
 
     return 0;
 }
 
-/** @brief Parse a two digit hex argument. Returns -1 when it is not one. */
+/** @brief Parse a two digit hex argument; ELM327_AT_BAD_ARG if not one. */
 static int at_parse_byte(const char *arg, uint8_t *out) {
     int8_t hi, lo;
 
     if (strlen(arg) != 2) {
-        return -1;
+        return ELM327_AT_BAD_ARG;
     }
 
     hi = hex_char_to_int(arg[0]);
     lo = hex_char_to_int(arg[1]);
     if (hi < 0 || lo < 0) {
-        return -1;
+        return ELM327_AT_BAD_ARG;
     }
 
     *out = (uint8_t)(hi << 4 | lo);
@@ -543,12 +564,12 @@ static int at_set_header(elm327_ctx_t *e, const char *arg) {
      * other protocol uses, eight for a 29 bit CAN ID with its priority byte.
      * Anything else is a typo, and one the ELM327 answers with a '?'. */
     if (len != 3 && len != 6 && len != 8) {
-        return -1;
+        return ELM327_AT_BAD_ARG;
     }
 
     rc = hex_string_to_u32_be(arg, len, &id);
     if (rc) {
-        return -2;
+        return ELM327_AT_BAD_HEX;
     }
 
     ESP_LOGI(TAG, "Set Header to 0x%08" PRIx32, id);
@@ -695,8 +716,8 @@ static vif_bus_t elm327_bus(const elm327_ctx_t *e) {
  * hardware this client has stopped using. Protocol numbers with no driver
  * behind them leave the session with no bus at all, as before.
  *
- * @return 0, or -1 when the bus could not be opened, which now includes
- *         another session already holding it.
+ * @return 0, or ELM327_BUS_FAILED when the bus could not be opened, which now
+ *         includes another session already holding it.
  */
 static int elm327_set_protocol(elm327_ctx_t *e, int proto) {
     vif_bus_cfg_t cfg = {0};
@@ -743,7 +764,7 @@ static int elm327_set_protocol(elm327_ctx_t *e, int proto) {
             e->search_first = e->settings.current_protocol;
         } else {
             if (vif_bus_release_all(VIF_OWNER_LINK) != ESP_OK)
-                return -1;
+                return ELM327_BUS_FAILED;
             e->search_first = 0;
         }
 
@@ -765,13 +786,13 @@ static int elm327_set_protocol(elm327_ctx_t *e, int proto) {
     memset(&e->timing, 0, sizeof(e->timing));
 
     if (vif_bus_release_all(VIF_OWNER_LINK) != ESP_OK)
-        return -1;
+        return ELM327_BUS_FAILED;
 
     if (vif_bus_open(VIF_OWNER_LINK, bus, &cfg) != ESP_OK) {
         /* Startup failed; VIF may retain a claim until cleanup succeeds. */
         ESP_LOGE(TAG, "Protocol %d unavailable", proto);
         e->settings.current_protocol = ELM327_PROTO_AUTO;
-        return -1;
+        return ELM327_BUS_FAILED;
     }
 
     elm327_apply_bus_policy(e, bus, (uint8_t)proto);
@@ -847,7 +868,7 @@ static int at_set_ifr(elm327_ctx_t *e, const char *arg) {
     }
 
     if (strlen(arg) != 1) {
-        return -1;
+        return ELM327_AT_BAD_ARG;
     }
 
     /* IFR4..6 differ from IFR0..2 only in applying while monitoring as well,
@@ -866,7 +887,7 @@ static int at_set_ifr(elm327_ctx_t *e, const char *arg) {
         e->settings.ifr_mode = ELM327_IFR_ON;
         break;
     default:
-        return -1;
+        return ELM327_AT_BAD_ARG;
     }
     elm327_apply_pwm_ifr(e, (uint8_t)e->settings.header_id);
     return 0;
@@ -904,7 +925,7 @@ static bool elm327_protocol_is_auto(const elm327_ctx_t *e) {
  * @p arg has already been stripped of spaces and upper cased by
  * elm327_feed_byte(), so "AT SP A6" and "atspa6" both arrive here as "A6".
  *
- * @return 0 on success, -1 if @p arg is not one of those forms.
+ * @return 0 on success, ELM327_AT_BAD_ARG if @p arg is not one of those forms.
  */
 static int elm327_parse_proto_arg(const char *arg, uint8_t *proto,
                                   bool *fallback) {
@@ -916,7 +937,7 @@ static int elm327_parse_proto_arg(const char *arg, uint8_t *proto,
          * protocol after it to mark. */
         digit = hex_char_to_int(arg[0]);
         if (digit < 0) {
-            return -1;
+            return ELM327_AT_BAD_ARG;
         }
         *proto = (uint8_t)digit;
         *fallback = false;
@@ -924,7 +945,7 @@ static int elm327_parse_proto_arg(const char *arg, uint8_t *proto,
     }
 
     if (len != 2) {
-        return -1;
+        return ELM327_AT_BAD_ARG;
     }
 
     if (arg[0] == 'A') {
@@ -939,11 +960,11 @@ static int elm327_parse_proto_arg(const char *arg, uint8_t *proto,
         *fallback = false;
         return 0;
     } else {
-        return -1;
+        return ELM327_AT_BAD_ARG;
     }
 
     if (digit < 0) {
-        return -1;
+        return ELM327_AT_BAD_ARG;
     }
 
     *proto = (uint8_t)digit;
@@ -1803,6 +1824,31 @@ static uint32_t elm327_can_flow_control_id(const elm327_ctx_t *e,
     return 0x18DA0000u | ((reply_id & 0xFFu) << 8) | 0xF1u | CAN_EFF_FLAG;
 }
 
+/**
+ * @name Results of a bus transfer
+ *
+ * What the *_xfer functions, `elm327_try_protocol` and the protocol search
+ * return, and what the request dispatcher turns into a reply. 0 is success;
+ * every other value is negative. Named so a reply is chosen by what happened
+ * and not by a bare number.
+ * @{
+ */
+/** The request went out and nothing came back: the reply is NO DATA. */
+#define ELM327_XFER_NO_DATA (-1)
+/** The request could not be sent (bus not open, frame too long, transmit
+ * rejected): the reply is "?". */
+#define ELM327_XFER_FAILED (-2)
+/** The failure has already been reported in full (BUS INIT: ...ERROR), so
+ * the dispatcher must add no reply of its own. */
+#define ELM327_XFER_REPORTED (-3)
+/** A search tried every protocol and found no vehicle: the reply is UNABLE TO
+ * CONNECT. Its own code and not whatever the last protocol returned: a last
+ * attempt that heard nothing and one that could not even transmit (what a
+ * J1850 bus with no wiring does) are the same outcome to the client, and the
+ * second used to reach it as "?", the reply for an unknown command. */
+#define ELM327_XFER_SEARCH_FAILED (-4)
+/** @} */
+
 static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
                                     size_t len, int num_frame) {
     int ret;
@@ -1812,7 +1858,7 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
         vif_bus_cfg_t cfg = {0};
         elm327_bus_for_protocol(e->settings.current_protocol, &cfg, NULL);
         if (vif_bus_open(VIF_OWNER_LINK, VIF_BUS_CAN, &cfg) != ESP_OK)
-            return -2;
+            return ELM327_XFER_FAILED;
         elm327_apply_bus_policy(e, VIF_BUS_CAN, e->settings.current_protocol);
     }
 
@@ -1837,7 +1883,7 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
         if (len > sizeof(tx_frame.data) - 1) {
             ESP_LOGE(TAG, "%u bytes do not fit a formatted frame; try AT CAF0",
                      (unsigned)len);
-            return -2;
+            return ELM327_XFER_FAILED;
         }
 
         isotp_config_t config = isotp_config_default(tx_frame.id, tx_frame.id);
@@ -1847,11 +1893,11 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
         if (isotp_tx_init(&transport, &config) < 0 ||
             isotp_tx_start(&transport, frame, len, 0) < 0 ||
             isotp_tx_next(&transport, &tx_frame, 0) != ISOTP_FRAME)
-            return -2;
+            return ELM327_XFER_FAILED;
     } else {
         if (len > sizeof(tx_frame.data)) {
             ESP_LOGE(TAG, "%u bytes do not fit a CAN frame", (unsigned)len);
-            return -2;
+            return ELM327_XFER_FAILED;
         }
 
         memcpy(&tx_frame.data[0], frame, len);
@@ -1996,10 +2042,10 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
         }
     }
     e->timing.incomplete = num_frame > 0 && frame_counter < (unsigned)num_frame;
-    return frame_counter ? 0 : -1;
+    return frame_counter ? 0 : ELM327_XFER_NO_DATA;
 
 fail:
-    return -2;
+    return ELM327_XFER_FAILED;
 }
 
 /**
@@ -2496,7 +2542,7 @@ static void elm327_kline_apply_wakeup(elm327_ctx_t *e) {
  * sign a client has that the adapter is working rather than hung, and a slow
  * init is long enough for that to matter.
  *
- * @return 0 on success, -1 when the sequence failed.
+ * @return 0 on success, ELM327_BUS_FAILED when the sequence failed.
  */
 static int elm327_kline_init(elm327_ctx_t *e, kline_init_mode_t mode) {
     bus_init_t io;
@@ -2530,7 +2576,7 @@ static int elm327_kline_init(elm327_ctx_t *e, kline_init_mode_t mode) {
 
         if (!kline_decode_keybytes(io.key[0], io.key[1], &k)) {
             ESP_LOGW(TAG, "key bytes %02X %02X rejected", io.key[0], io.key[1]);
-            rc = -1;
+            rc = ELM327_BUS_FAILED;
         }
     }
 
@@ -2539,7 +2585,7 @@ static int elm327_kline_init(elm327_ctx_t *e, kline_init_mode_t mode) {
         if (!e->in_search) {
             elm327_send_string(e, "ERROR\r");
         }
-        return -1;
+        return ELM327_BUS_FAILED;
     }
 
     elm327_kline_apply_wakeup(e);
@@ -2617,11 +2663,11 @@ static int elm327_kline_ensure_link(elm327_ctx_t *e) {
 
     mode = elm327_kline_init_mode(e);
     if (mode == KLINE_INIT_NONE) {
-        return -1;
+        return ELM327_BUS_FAILED;
     }
 
     if (elm327_kline_init(e, mode) != 0) {
-        return -1;
+        return ELM327_BUS_FAILED;
     }
 
     elm327_kline_reconcile(e);
@@ -2669,7 +2715,7 @@ static int elm327_bus_xfer(elm327_ctx_t *e, const uint8_t *frame, size_t len,
     tx_len = elm327_build_bus_request(e, frame, len, tx_frame, cap);
     if (tx_len == 0) {
         ESP_LOGE(TAG, "Frame too large for this bus");
-        return -2;
+        return ELM327_XFER_FAILED;
     }
 
     elm327_apply_pwm_ifr(e, tx_frame[2]);
@@ -2680,7 +2726,7 @@ static int elm327_bus_xfer(elm327_ctx_t *e, const uint8_t *frame, size_t len,
     ret = vif_bus_send(VIF_OWNER_LINK, elm327_bus(e), &tx_msg, tx_flags);
     if (ret != 0) {
         ESP_LOGE(TAG, "Fail to send frame ret=%d", ret);
-        return -2;
+        return ELM327_XFER_FAILED;
     }
 
     elm327_timing_begin(e, frame, len, num_frame);
@@ -2750,7 +2796,7 @@ static int elm327_bus_xfer(elm327_ctx_t *e, const uint8_t *frame, size_t len,
 
     if (frame_counter == 0) {
         ESP_LOGE(TAG, "NO DATA / TIMEOUT");
-        return -1;
+        return ELM327_XFER_NO_DATA;
     }
     return 0;
 }
@@ -2775,14 +2821,14 @@ static int elm327_j1850_vpw_xfer(elm327_ctx_t *e, const uint8_t *frame,
  * and nothing retransmits behind the tester's back, so unlike J1850 there is
  * no burst to wait out before the prompt can go back.
  *
- * @return -3 when the bus could not be initialised. The failure has already
- *         been reported to the client as BUS INIT: ...ERROR, so the caller
- *         must not add anything to it.
+ * @return ELM327_XFER_REPORTED when the bus could not be initialised. The
+ *         failure has already been reported to the client as BUS INIT:
+ *         ...ERROR, so the caller must not add anything to it.
  */
 static int elm327_kline_xfer(elm327_ctx_t *e, const uint8_t *frame, size_t len,
                              int num_frame) {
     if (elm327_kline_ensure_link(e) != 0) {
-        return -3;
+        return ELM327_XFER_REPORTED;
     }
 
     return elm327_bus_xfer(e, frame, len, num_frame, KLINE_FRAME_CAP, false, 0);
@@ -2793,7 +2839,7 @@ static int elm327_try_protocol(elm327_ctx_t *e, uint8_t proto,
                                const uint8_t *frame, size_t len,
                                int num_frame) {
     if (elm327_set_protocol(e, proto) != 0) {
-        return -2;
+        return ELM327_XFER_FAILED;
     }
 
     switch (proto) {
@@ -2902,7 +2948,7 @@ static int elm327_search_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
      * one needs the J1850 recovery pause. @p skip counts: it was tried, on
      * this bus, immediately before this search started. */
     uint8_t prev = skip;
-    int ret = -1;
+    int ret = ELM327_XFER_NO_DATA;
 
     e->in_search = true;
 
@@ -2930,6 +2976,7 @@ static int elm327_search_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
      * the next request searches again rather than reporting NO DATA forever
      * off the back of one failure. */
     e->in_search = false;
+    ret = ELM327_XFER_SEARCH_FAILED;
     elm327_set_protocol(e, ELM327_PROTO_AUTO);
 
     /* After that call and not before it. Selecting automatic remembers
@@ -2997,7 +3044,7 @@ static void elm327_parse_command(elm327_ctx_t *e, const char *cmd) {
                      frame_len);
             elm327_send_string(e, "?\r");
         } else {
-            rc = -2;
+            rc = ELM327_XFER_FAILED;
 
             if (e->settings.current_protocol == 0) {
                 /* Search every time the protocol is still unknown. A search
@@ -3032,7 +3079,8 @@ static void elm327_parse_command(elm327_ctx_t *e, const char *cmd) {
              * it is what did not answer - and the marker is spent either way,
              * so a vehicle that stays silent reports NO DATA on the next
              * request rather than searching every protocol again. */
-            if (rc < 0 && rc != -3 && e->settings.auto_fallback) {
+            if (rc < 0 && rc != ELM327_XFER_REPORTED &&
+                e->settings.auto_fallback) {
                 uint8_t tried = e->settings.current_protocol;
 
                 e->settings.auto_fallback = false;
@@ -3043,15 +3091,17 @@ static void elm327_parse_command(elm327_ctx_t *e, const char *cmd) {
             }
 
             if (e->settings.responses && num_frame != 0 &&
-                (rc == 0 || rc == -1)) {
+                (rc == 0 || rc == ELM327_XFER_NO_DATA)) {
                 elm327_timing_finish(e);
             } else {
                 e->timing.watch.active = false;
             }
 
-            if (rc == -1) {
+            if (rc == ELM327_XFER_NO_DATA) {
                 elm327_send_string(e, "NO DATA\r");
-            } else if (rc == -3) {
+            } else if (rc == ELM327_XFER_SEARCH_FAILED) {
+                elm327_send_string(e, "UNABLE TO CONNECT\r");
+            } else if (rc == ELM327_XFER_REPORTED) {
                 /* Already reported in full - a second line here would have
                  * the client seeing "BUS INIT: ...ERROR" followed by "?". */
             } else if (rc < 0) {

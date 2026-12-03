@@ -592,7 +592,7 @@ Updating keeps your paired phones and the unit's voltage calibration.
 | Phone can't find **OpenDIAG** | A new or reset unit doesn't advertise until you open the pairing window. Hold the button for 2 s (LED blinks blue), then connect within 60 s. |
 | Phone used to connect, now can't | The phone and adapter no longer share a key. Remove the adapter from the phone's Bluetooth settings, hold the button for 10 s, and pair again. |
 | Phone connects but gets no answer | USB holds the data link. Close the program using the data port, or type `link ble` in the shell. |
-| App connects but says "unable to connect to ECU" / `NO DATA` | Is the ignition on? Try setting the protocol by hand with `AT SP`. |
+| App connects but says "unable to connect to ECU" / `UNABLE TO CONNECT` / `NO DATA` | Is the ignition on? `UNABLE TO CONNECT` is what a request answers when the automatic search tried every protocol and found no vehicle (for example, an adapter on a bench with nothing attached). `NO DATA` is what a request answers when the protocol was set and nothing replied. Try setting the protocol by hand with `AT SP`. |
 | App reports `?` after selecting a protocol | The bus is held by the debug shell. Run `ctrl BUS` or `vif` in the shell to check. |
 | **Save & Test** fails in `opendiag_config.exe` | Check you picked the **data** COM port, not the debug port, and that no other program has it open. |
 | SLCAN tool gets ELM327 replies | The link reverted when the port was last closed. Run `mode slcan` again before opening it. |
