@@ -2,7 +2,11 @@
 #include "version.h"
 #include "resource.h"
 
+#ifdef _WIN64
+1 RT_MANIFEST "config/config64.manifest"
+#else
 1 RT_MANIFEST "config/config.manifest"
+#endif
 
 IDD_CONFIG DIALOGEX 0, 0, 380, 317
 STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
@@ -58,7 +62,11 @@ BEGIN
    VALUE "FileVersion", OPENDIAG_VERSION_STRING "\0"
    VALUE "ProductName", "OpenDIAG\0"
    VALUE "ProductVersion", OPENDIAG_VERSION_STRING "\0"
+#ifdef _WIN64
+   VALUE "OriginalFilename", "opendiag_config64.exe\0"
+#else
    VALUE "OriginalFilename", "opendiag_config.exe\0"
+#endif
   END
  END
  BLOCK "VarFileInfo"

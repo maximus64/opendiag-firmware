@@ -24,7 +24,9 @@ static bool registryText(const char *key, const char *name, std::string &result)
 }
 
 // The registered FunctionLibrary locates the driver for connection tests,
-// regardless of where this utility is started.
+// regardless of where this utility is started. The key is read in the registry view of this
+// process, which is the view its own install script wrote: the 32-bit build reads the WOW64
+// view and the 64-bit build the native one.
 std::string installDirectory() {
     static const char *const keys[] = {
         "SOFTWARE\\PassThruSupport.05.00\\OpenDIAG - OpenDIAG",

@@ -65,13 +65,21 @@ make -C j2534_driver -j4                 # native .so/.dylib (CONFIG=debug for -
 make -C j2534_driver test                # unit + Python contract tests; also builds test/host's
                                          # j2534_contract_firmware library and runs it as the peer
 make -C j2534_driver test COVERAGE=1     # pass COVERAGE on the make command line, not via env CFLAGS
-docker compose run --rm --build j2534-driver   # Windows i686 MinGW DLLs + config utility + ZIP
+docker compose run --rm --build j2534-driver   # Windows x86 and x64 MinGW DLLs + config utility + ZIPs
+                                         # (--arch x86|x64 after the service name builds one)
+python3 j2534_driver/tests/test_wincompat.py     # synthetic-PE tests for check_wincompat.py, def files
 ```
 
 Requires GNU Make ≥ 4.3, Python 3 with `protobuf`, and `protoc` (`PYTHON=` to pick the
 interpreter). CI reports line coverage over `driver/`, `common/`, `legacy/`, `platform/`, `config/`
-but enforces no threshold. `make -C j2534_driver test COVERAGE=1` only reports. Builds use `-Werror`. Windows builds target XP SP3
-(`_WIN32_WINNT=0x0501`), checked by `tools/check_wincompat.py` against `tools/xp-imports.json`.
+but enforces no threshold. `make -C j2534_driver test COVERAGE=1` only reports. Builds use `-Werror`.
+Windows builds come in two widths, chosen by the cross compiler (`i686-w64-mingw32-` or
+`x86_64-w64-mingw32-`): 32-bit targets XP SP3 (`_WIN32_WINNT=0x0501`), checked by
+`tools/check_wincompat.py --arch x86` against `tools/xp-imports.json`; 64-bit targets Windows 7 SP1
+(`0x0601`), checked with `--arch x64` against `tools/x64-imports.json`. Never edit an import list
+from build output: review each added symbol against Microsoft's documentation. The 32-bit package
+must stay byte-identical when only 64-bit code changes (compare ZIP hashes with a fixed
+`SOURCE_DATE_EPOCH`).
 
 ### Protocol / generated code
 
@@ -132,13 +140,14 @@ Layering, top to bottom (`app_main` in `main/main.c` wires it up):
 
 ## J2534 driver architecture (`j2534_driver/`)
 
-- `driver/` — native J2534 05.00 API (`opendiag32.dll` / `libopendiag.so|dylib`); `link.cpp`
+- `driver/` — native J2534 05.00 API (`opendiag32.dll` / `opendiag64.dll` / `libopendiag.so|dylib`); `link.cpp`
   frames protobuf RPCs (same `J253` wire framing as the firmware) over a COM port or TCP socket
   (`transport` setting; the tests use TCP).
-- `legacy/` — 04.04 shim (`odg40432.dll`) that loads the native DLL from beside itself and uses a
+- `legacy/` — 04.04 shim (`odg40432.dll` / `odg40464.dll`) that loads the native DLL from beside itself and uses a
   private bridge; ship both from the same build.
 - `platform/` — serial/filesystem per OS (`windows.cpp`, `posix.cpp` + `linux.cpp`/`darwin.cpp`).
-- `config/` — Win32 configuration GUI (`opendiag_config.exe`) and COM-port classification.
+- `config/` — Win32 configuration GUI (`opendiag_config.exe` / `opendiag_config64.exe`) and COM-port
+  classification.
 - `tests/` — C/C++ ABI and API tests plus Python (`run_tests.py`) contract tests against loopback
   peers: `mock_peer.py`, and `firmware_peer.py`, which loads the real firmware J2534 core built from
   `test/host` (`j2534_contract_firmware`) behind a socket.

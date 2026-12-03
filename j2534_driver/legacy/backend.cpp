@@ -9,7 +9,7 @@ void Backend::load(const void *owner) {
     std::string filename = platform::moduleDirectory(owner) + platform::nativeLibraryName();
     library_ = platform::openLibrary(filename);
     if (!library_) {
-        throw std::runtime_error("Cannot load the adjacent opendiag32.dll backend");
+        throw std::runtime_error("Cannot load the adjacent " OPENDIAG_NATIVE_DLL " backend");
     }
     try {
         scanForDevices =

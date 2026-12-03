@@ -149,7 +149,7 @@ void closeLibrary(Library library) {
 }
 
 const char *nativeLibraryName() {
-    return "opendiag32.dll";
+    return OPENDIAG_NATIVE_DLL;
 }
 
 bool readValue(const J2534_ULONG *source, J2534_ULONG &value) {

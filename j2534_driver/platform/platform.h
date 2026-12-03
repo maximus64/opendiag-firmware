@@ -7,6 +7,16 @@
 #include <cstring>
 #include <string>
 
+// Windows file names of the two libraries. The width is part of the name so the 32- and 64-bit
+// packages can share one install folder. Other hosts only quote the 32-bit name in messages.
+#if defined(_WIN64)
+#define OPENDIAG_NATIVE_DLL "opendiag64.dll"
+#define OPENDIAG_LEGACY_DLL "odg40464.dll"
+#else
+#define OPENDIAG_NATIVE_DLL "opendiag32.dll"
+#define OPENDIAG_LEGACY_DLL "odg40432.dll"
+#endif
+
 namespace platform {
 using Library = void *;
 

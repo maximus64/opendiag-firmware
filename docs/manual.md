@@ -296,15 +296,21 @@ stops it, and closing the terminal stops it too, so the console can never hold u
 ## J2534 pass-thru on Windows
 
 OpenDIAG works as an SAE J2534 pass-thru interface, so Windows diagnostic and reprogramming
-software can drive it directly. The driver is 32-bit and provides both API versions:
+software can drive it directly. The driver comes in two builds, each with both API versions:
 
-| DLL | API |
-| --- | --- |
-| `opendiag32.dll` | J2534-1 05.00 |
-| `odg40432.dll` | J2534-1 04.04 |
+| 32-bit DLL | 64-bit DLL | API |
+| --- | --- | --- |
+| `opendiag32.dll` | `opendiag64.dll` | J2534-1 05.00 |
+| `odg40432.dll` | `odg40464.dll` | J2534-1 04.04 |
 
-It runs on Windows XP SP3 through Windows 11, including 64-bit Windows, for **32-bit
-applications**. That covers nearly all J2534 software. A native 64-bit application can't load it.
+An application can only load a DLL of its own width, so pick the package that matches it:
+
+* **32-bit applications** (nearly all J2534 software) use the 32-bit package. It runs on Windows XP
+  SP3 through Windows 11, including 64-bit Windows.
+* **Native 64-bit applications** use the 64-bit package, which needs Windows 7 SP1 x64 or later.
+  It has been built and checked statically; it has not yet been run on Windows with an adapter.
+
+Both packages can be installed on one computer.
 
 ### Protocols
 
@@ -329,17 +335,20 @@ supported. This is a working subset of J2534, not a certified implementation. SC
 
 ### Installing
 
-1. Download `opendiag-j2534-driver-windows-x86.zip` from the
+1. Download `opendiag-j2534-driver-windows-x86.zip` (32-bit applications) or
+   `opendiag-j2534-driver-windows-x64.zip` (64-bit applications) from the
    [releases page](https://github.com/maximus64/opendiag-firmware/releases).
 2. Close any diagnostic applications.
 3. Extract the ZIP, keeping its files together.
-4. Run `install.cmd` from an **administrator** command prompt. It installs the driver files in
-   `C:\OpenDIAG` and registers the device with Windows' J2534 registry.
+4. Run `install.cmd` (64-bit package: `install-x64.cmd`) from an **administrator** command prompt.
+   It installs the driver files in `C:\OpenDIAG` and registers the device with Windows' J2534
+   registry. The 64-bit script writes the 64-bit registry view and refuses to run on 32-bit
+   Windows.
 5. **Windows XP only:** install the USB driver for the two serial ports. When the Found New
    Hardware wizard appears, choose to install from a specific location and point it at
    `C:\OpenDIAG`. The full steps are in `README.txt` in the ZIP.
-6. Run `C:\OpenDIAG\opendiag_config.exe`. Select the adapter's **data** COM port, not the debug
-   port, then click **Save & Test**.
+6. Run `C:\OpenDIAG\opendiag_config.exe` (64-bit package: `opendiag_config64.exe`). Select the
+   adapter's **data** COM port, not the debug port, then click **Save & Test**.
 
 Your diagnostic software should now list **OpenDIAG** as a pass-thru device. The driver switches
 the adapter into J2534 mode when the software connects, and the adapter goes back to ELM327 when

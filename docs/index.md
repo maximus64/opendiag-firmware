@@ -14,7 +14,7 @@ direct control over the connector's pins.
 | | |
 | --- | --- |
 | **OBD-II apps** | ELM327-compatible over USB or Bluetooth LE. Works with any app that supports a BLE or USB ELM327 adapter. |
-| **J2534 pass-thru** | 32-bit Windows driver, API 05.00 and 04.04, for diagnostic and reprogramming software. |
+| **J2534 pass-thru** | 32-bit and 64-bit Windows drivers, API 05.00 and 04.04, for diagnostic and reprogramming software. |
 | **SLCAN** | Raw CAN for SocketCAN (`slcand`), SavvyCAN, python-can and similar tools. |
 | **Vehicle buses** | CAN (ISO 15765-4), K-Line and L-Line (ISO 9141-2, ISO 14230-4 KWP), SAE J1850 PWM and VPW. |
 | **Pin control** | Programming voltage from 5 V to 20 V on OBD-II pins 6, 9, 11–14, and a low-side switch on pin 15. |

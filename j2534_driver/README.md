@@ -25,23 +25,47 @@ make -C j2534_driver test COVERAGE=1
 The target reports the total line coverage over the host-testable sources (`driver/`, `common/`,
 `legacy/`, `platform/`, `config/`). Neither CI nor the local command enforces a threshold.
 
-Build the Windows DLLs and configuration utility through Docker:
+Build the Windows DLLs and configuration utility through Docker. One run builds the 32-bit (x86)
+and the 64-bit (x64) package:
 
 ```sh
 mkdir -p build/docker
 docker compose run --rm --build j2534-driver
 ```
 
+Add `--arch x86` or `--arch x64` after `j2534-driver` to build only one package.
+
 For a debug build (`-Og -g`, symbols kept, so a crash in the DLL can be mapped to source lines),
-set `OPENDIAG_CONFIG=debug`. The package is then `build/docker/opendiag-j2534-driver-windows-x86-debug.zip`:
+set `OPENDIAG_CONFIG=debug`. The packages are then `build/docker/opendiag-j2534-driver-windows-x86-debug.zip`
+and `build/docker/opendiag-j2534-driver-windows-x64-debug.zip`:
 
 ```sh
 OPENDIAG_CONFIG=debug docker compose run --rm --build j2534-driver
 ```
 
-The container runs the host tests, then builds and checks the Windows package
-once using its i686 MSVCRT MinGW cross-compiler. The resulting archive is
-`build/docker/opendiag-j2534-driver-windows-x86.zip`.
+The container runs the compatibility-tool tests and the host tests, then builds and checks each
+Windows package with its MSVCRT MinGW cross-compiler (i686 for 32-bit, x86_64 for 64-bit). It builds
+each package twice from a clean tree and fails if the two ZIPs differ. The archives are:
+
+| Package | Archive | Files | For | Baseline |
+| --- | --- | --- | --- | --- |
+| 32-bit | `build/docker/opendiag-j2534-driver-windows-x86.zip` | `opendiag32.dll`, `odg40432.dll`, `opendiag_config.exe`, `install.cmd` | 32-bit applications, on 32- or 64-bit Windows (WOW64) | Windows XP SP3 |
+| 64-bit | `build/docker/opendiag-j2534-driver-windows-x64.zip` | `opendiag64.dll`, `odg40464.dll`, `opendiag_config64.exe`, `install-x64.cmd` | native 64-bit applications | Windows 7 SP1 x64 |
+
+A program loads only a DLL of its own width, so use the package that matches the application. The
+two can be installed together: their file names differ, and each registers in its own registry view
+(`install-x64.cmd` writes the native 64-bit view with `reg /reg:64`, `install.cmd` the 32-bit view).
+Both read one `opendiag.ini`. The 64-bit sources are the 32-bit ones: J2534 `unsigned long` is 32 bits
+in both Windows ABIs, so only the file names, the `.def` export files (undecorated in
+`opendiag64.def` and `odg40464.def`, stdcall-decorated in the 32-bit ones) and the loader baseline
+differ. The Makefile derives the width from the compiler (`i686` or `x86_64`) and builds in
+`build/win32/` or `build/win64/`.
+
+`tools/check_wincompat.py --arch x86|x64` checks each package's binaries before packaging: machine
+type, PE32 or PE32+ header, loader version (XP 5.1 or Windows 7 6.1), the imports against the curated
+list for that width (`tools/xp-imports.json`, `tools/x64-imports.json`) and the exports. Its tests
+are `tests/test_wincompat.py`. These are static checks. They do not run the DLLs; the 64-bit package
+has not been run on Windows.
 
 Install both DLLs from the same package; the 04.04 shim uses a private bridge in
 the native DLL to preserve its channel semantics.
@@ -49,7 +73,8 @@ the native DLL to preserve its channel semantics.
 The ZIP includes `opendiag-cdc-xp.inf` for the diagnostic data and debug console
 USB CDC ports on Windows XP SP3 (x86), using Windows' built-in `usbser.sys`.
 Follow the hardware wizard instructions in [packaging/README.txt](packaging/README.txt).
-The INF source is [packaging/opendiag-cdc-xp.inf](packaging/opendiag-cdc-xp.inf).
+The INF source is [packaging/opendiag-cdc-xp.inf](packaging/opendiag-cdc-xp.inf). The 64-bit
+package installs no USB driver; its notes are [packaging/README-x64.txt](packaging/README-x64.txt).
 
 Build the Linux driver libraries for x86_64, armhf and arm64 through Docker BuildKit
 (`docker buildx`). The x86_64 build runs the host tests. The armhf and arm64 builds
