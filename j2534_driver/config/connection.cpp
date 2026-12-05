@@ -30,8 +30,8 @@ static std::string fileVersion(const std::string &path) {
 }
 
 std::string driverVersions(const std::string &directory) {
-    return "04.04 DLL: " + fileVersion(directory + "odg40432.dll") +
-           "    05.00 DLL: " + fileVersion(directory + "opendiag32.dll");
+    return "04.04 DLL: " + fileVersion(directory + OPENDIAG_LEGACY_DLL) +
+           "    05.00 DLL: " + fileVersion(directory + OPENDIAG_NATIVE_DLL);
 }
 
 class DeviceCheck {
@@ -87,7 +87,8 @@ class DeviceCheck {
           error_(NULL) {
         module_ = LoadLibraryA(path.c_str());
         if (!module_) {
-            throw std::runtime_error("Cannot load opendiag32.dll. Install it beside this program.");
+            throw std::runtime_error("Cannot load " OPENDIAG_NATIVE_DLL
+                                     ". Install it beside this program.");
         }
         try {
             open_ = (OpenFunction)function("PassThruOpen");
@@ -131,6 +132,6 @@ class DeviceCheck {
 };
 
 std::string checkConnection(const std::string &directory, const AdapterSettings &settings) {
-    DeviceCheck check(directory + "opendiag32.dll");
+    DeviceCheck check(directory + OPENDIAG_NATIVE_DLL);
     return check.run(settings);
 }

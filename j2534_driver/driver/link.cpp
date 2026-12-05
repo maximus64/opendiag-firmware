@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "link.h"
+#include "../common/api_trace.h"
 #include "pb_decode.h"
 #include "pb_encode.h"
 #include <algorithm>
@@ -156,10 +157,13 @@ void Link::open(const Settings &settings) {
     settings_ = settings;
     fragment_ = WIRE_FRAGMENT_DEFAULT;
     if (settings.transport == "tcp") {
+        diagnostics::traceStep("link open tcp host=%s port=%u", settings.host.c_str(), settings.port);
         stream_.openTcp(settings.host, settings.port, settings.rpcTimeout);
     } else {
+        diagnostics::traceStep("link open com port=%s baud=%u", settings.com.c_str(), settings.baud);
         stream_.openCom(settings.com, settings.baud);
     }
+    diagnostics::traceStep("link transport open");
 
     selectFrontend(false);
 }
@@ -173,6 +177,7 @@ void Link::selectFrontend(bool recovering) {
                   platform::milliseconds() + settings_.rpcTimeout);
     // ELM replies with echo/OK/prompt; an existing binary frontend stays silent.
     stream_.drain(300);
+    diagnostics::traceStep("link frontend selected recovering=%u", recovering ? 1U : 0U);
 }
 
 void Link::send(unsigned op,
@@ -193,6 +198,7 @@ void Link::send(unsigned op,
     }
 
     put32(frame + WIRE_HEADER_BYTES + size, crc32(frame + 4, size + 12));
+    diagnostics::traceFrame(true, frame, size + WIRE_HEADER_BYTES + WIRE_CRC_BYTES);
     stream_.write(frame, size + WIRE_HEADER_BYTES + WIRE_CRC_BYTES, deadline);
 }
 
@@ -206,10 +212,12 @@ unsigned Link::receive(unsigned op,
     unsigned size = get16(frame + 14);
     if (memcmp(frame, "J253", 4) || frame[4] != 1 || frame[5] != op ||
         get32(frame + 8) != sequence_ || size > fragment_) {
+        diagnostics::traceFrame(false, frame, WIRE_HEADER_BYTES);
         throw std::runtime_error("invalid J2534 wire header");
     }
 
     stream_.read(frame + WIRE_HEADER_BYTES, size + WIRE_CRC_BYTES, deadline);
+    diagnostics::traceFrame(false, frame, size + WIRE_HEADER_BYTES + WIRE_CRC_BYTES);
     if (get32(frame + WIRE_HEADER_BYTES + size) != crc32(frame + 4, size + 12)) {
         throw std::runtime_error("J2534 wire CRC mismatch");
     }
@@ -233,6 +241,11 @@ void Link::rpc(const opendiag_Request &request, opendiag_Response &response, uin
     unsigned flags = 0;
     unsigned gotOffset = 0;
     unsigned gotSize = 0;
+    diagnostics::traceStep("rpc begin op=%u sequence=%u bytes=%u wait_ms=%u",
+                           op,
+                           static_cast<unsigned>(sequence_),
+                           static_cast<unsigned>(output.bytes_written),
+                           static_cast<unsigned>(waitMs));
     uint32_t deadline = platform::milliseconds() + settings_.rpcTimeout + waitMs;
 
     // Intermediate request fragments receive ACKs; the last fragment starts the response,
@@ -280,4 +293,8 @@ void Link::rpc(const opendiag_Request &request, opendiag_Response &response, uin
     if (!pb_decode(&input, opendiag_Response_fields, &response)) {
         throw std::runtime_error("protobuf response decoding failed");
     }
+    diagnostics::traceStep("rpc end op=%u bytes=%u status=%u",
+                           op,
+                           total,
+                           static_cast<unsigned>(response.status));
 }

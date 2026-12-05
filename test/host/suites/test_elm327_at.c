@@ -388,7 +388,7 @@ TEST(at_dpn_marks_an_automatically_found_protocol) {
 TEST(at_dpn_does_not_mark_a_search_that_found_nothing) {
     elm_echo_off();
 
-    TEST_ASSERT_EQUAL_STRING("SEARCHING...\rNO DATA\r" ELM_PROMPT,
+    TEST_ASSERT_EQUAL_STRING("SEARCHING...\rUNABLE TO CONNECT\r" ELM_PROMPT,
                              elm_ask("0100\r"));
 
     /* Nothing was found, so there is no automatically found protocol to
@@ -736,7 +736,7 @@ TEST(every_command_uses_the_selected_line_ending) {
      * elm327_at_command_handler(), including each documented spelling where
      * two spellings share a branch. Argument variants that select distinct
      * settings are included as well. The OBD row covers the non-AT dispatcher
-     * and its multi-line SEARCHING / NO DATA response. */
+     * and its multi-line SEARCHING / UNABLE TO CONNECT response. */
     static const line_ending_case_t cases[] = {
         {"ATZ\r", LINE_ENDING_FORCED_OFF},
         {"ATD\r", LINE_ENDING_FORCED_OFF},

@@ -296,41 +296,59 @@ stops it, and closing the terminal stops it too, so the console can never hold u
 ## J2534 pass-thru on Windows
 
 OpenDIAG works as an SAE J2534 pass-thru interface, so Windows diagnostic and reprogramming
-software can drive it directly. The driver is 32-bit and provides both API versions:
+software can drive it directly. The driver comes in two builds, each with both API versions:
 
-| DLL | API |
-| --- | --- |
-| `opendiag32.dll` | J2534-1 05.00 |
-| `odg40432.dll` | J2534-1 04.04 |
+| 32-bit DLL | 64-bit DLL | API |
+| --- | --- | --- |
+| `opendiag32.dll` | `opendiag64.dll` | J2534-1 05.00 |
+| `odg40432.dll` | `odg40464.dll` | J2534-1 04.04 |
 
-It runs on Windows XP SP3 through Windows 11, including 64-bit Windows, for **32-bit
-applications**. That covers nearly all J2534 software. A native 64-bit application can't load it.
+An application can only load a DLL of its own width, so pick the package that matches it:
+
+* **32-bit applications** (nearly all J2534 software) use the 32-bit package. It runs on Windows XP
+  SP3 through Windows 11, including 64-bit Windows.
+* **Native 64-bit applications** use the 64-bit package, which needs Windows 7 SP1 x64 or later.
+  It has been built and checked statically; it has not yet been run on Windows with an adapter.
+
+Both packages can be installed on one computer.
 
 ### Protocols
 
 | J2534 protocol | Baud rates |
 | --- | --- |
-| CAN, ISO 15765 | 50k, 125k, 250k, 500k, 1M |
+| CAN, ISO 15765 | 50k, 125k, 250k, 500k, 1M (the J2534 05.00 CAN list is 125k, 250k, 500k; 50k and 1M are extra) |
 | J1850 PWM | 41.6k |
 | J1850 VPW | 10.4k |
 | ISO 9141, ISO 14230 | K-Line, with L-Line on pin 15 unless the application asks for K-only |
+
+An application can change the CAN bit rate after connecting, with `SET_CONFIG` on `DATA_RATE` for
+the physical channel. The adapter closes and reopens the bus at the new rate, so frames in flight
+at the change are dropped. The change is refused while an ISO-TP logical channel is open on that
+bus, which the application must disconnect first. Periodic messages on the physical channel keep
+running at the new rate. A rate the adapter can't run leaves the old rate in place. If the bus
+can't be brought back at either rate, the channel is closed and the application must disconnect.
+On 04.04, the shim reopens its flow-control filters around the change. A periodic or repeat message
+sent on an ISO-TP channel refuses it, so stop that message first.
 
 Battery voltage reads, programming voltage on the connector pins, and periodic messages are
 supported. This is a working subset of J2534, not a certified implementation. SCI isn't supported.
 
 ### Installing
 
-1. Download `opendiag-j2534-driver-windows-x86.zip` from the
+1. Download `opendiag-j2534-driver-windows-x86.zip` (32-bit applications) or
+   `opendiag-j2534-driver-windows-x64.zip` (64-bit applications) from the
    [releases page](https://github.com/maximus64/opendiag-firmware/releases).
 2. Close any diagnostic applications.
 3. Extract the ZIP, keeping its files together.
-4. Run `install.cmd` from an **administrator** command prompt. It installs the driver files in
-   `C:\OpenDIAG` and registers the device with Windows' J2534 registry.
+4. Run `install.cmd` (64-bit package: `install-x64.cmd`) from an **administrator** command prompt.
+   It installs the driver files in `C:\OpenDIAG` and registers the device with Windows' J2534
+   registry. The 64-bit script writes the 64-bit registry view and refuses to run on 32-bit
+   Windows.
 5. **Windows XP only:** install the USB driver for the two serial ports. When the Found New
    Hardware wizard appears, choose to install from a specific location and point it at
    `C:\OpenDIAG`. The full steps are in `README.txt` in the ZIP.
-6. Run `C:\OpenDIAG\opendiag_config.exe`. Select the adapter's **data** COM port, not the debug
-   port, then click **Save & Test**.
+6. Run `C:\OpenDIAG\opendiag_config.exe` (64-bit package: `opendiag_config64.exe`). Select the
+   adapter's **data** COM port, not the debug port, then click **Save & Test**.
 
 Your diagnostic software should now list **OpenDIAG** as a pass-thru device. The driver switches
 the adapter into J2534 mode when the software connects, and the adapter goes back to ELM327 when
@@ -574,7 +592,7 @@ Updating keeps your paired phones and the unit's voltage calibration.
 | Phone can't find **OpenDIAG** | A new or reset unit doesn't advertise until you open the pairing window. Hold the button for 2 s (LED blinks blue), then connect within 60 s. |
 | Phone used to connect, now can't | The phone and adapter no longer share a key. Remove the adapter from the phone's Bluetooth settings, hold the button for 10 s, and pair again. |
 | Phone connects but gets no answer | USB holds the data link. Close the program using the data port, or type `link ble` in the shell. |
-| App connects but says "unable to connect to ECU" / `NO DATA` | Is the ignition on? Try setting the protocol by hand with `AT SP`. |
+| App connects but says "unable to connect to ECU" / `UNABLE TO CONNECT` / `NO DATA` | Is the ignition on? `UNABLE TO CONNECT` is what a request answers when the automatic search tried every protocol and found no vehicle (for example, an adapter on a bench with nothing attached). `NO DATA` is what a request answers when the protocol was set and nothing replied. Try setting the protocol by hand with `AT SP`. |
 | App reports `?` after selecting a protocol | The bus is held by the debug shell. Run `ctrl BUS` or `vif` in the shell to check. |
 | **Save & Test** fails in `opendiag_config.exe` | Check you picked the **data** COM port, not the debug port, and that no other program has it open. |
 | SLCAN tool gets ELM327 replies | The link reverted when the port was last closed. Run `mode slcan` again before opening it. |

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """Real firmware RPC dispatch with host bus fakes; no diagnostic behavior model."""
 import ctypes as c
 import threading

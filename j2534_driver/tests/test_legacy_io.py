@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """04.04 I/O contracts and wire-operation budgets through the actual shared libraries."""
 import argparse
 from contextlib import contextmanager
@@ -16,6 +17,7 @@ from run_tests import (Server, add_library_arguments, add_shard_arguments, confi
 
 LIBRARIES = None
 U32 = c.c_uint32
+GET_CONFIG, SET_CONFIG, DATA_RATE = 1, 2, 1
 
 
 class Message(c.Structure):
@@ -34,8 +36,27 @@ def message(protocol=6, address=0x18DA11F1, payload=b"\x01"):
     return result
 
 
+def filter_message(data, tx_flags):
+    result = Message()
+    result.ProtocolID = 6
+    result.TxFlags = tx_flags
+    result.DataSize = len(data)
+    result.Data[:len(data)] = data
+    return result
+
+
+class SCONFIG(c.Structure):
+    _pack_ = 1
+    _fields_ = [("Parameter", U32), ("Value", U32)]
+
+
+class SCONFIG_LIST(c.Structure):
+    _pack_ = 1
+    _fields_ = [("NumOfParams", U32), ("ConfigPtr", c.POINTER(SCONFIG))]
+
+
 class Session:
-    def __init__(self, library, protocol):
+    def __init__(self, library, protocol, flags=None):
         self.api = c.CDLL(str(library))
         signatures = {
             "PassThruOpen": [c.c_void_p, c.POINTER(U32)],
@@ -43,8 +64,12 @@ class Session:
             "PassThruConnect": [U32, U32, U32, U32, c.POINTER(U32)],
             "PassThruReadMsgs": [U32, c.POINTER(Message), c.POINTER(U32), U32],
             "PassThruWriteMsgs": [U32, c.POINTER(Message), c.POINTER(U32), U32],
-            "PassThruStartMsgFilter": [U32, U32, c.POINTER(Message), c.POINTER(Message), c.POINTER(Message), c.POINTER(U32)],
+            "PassThruStartMsgFilter": [
+                U32, U32, c.POINTER(Message), c.POINTER(Message), c.POINTER(Message),
+                c.POINTER(U32),
+            ],
             "PassThruStopMsgFilter": [U32, U32],
+            "PassThruStartPeriodicMsg": [U32, c.POINTER(Message), c.POINTER(U32), U32],
             "PassThruIoctl": [U32, U32, c.c_void_p, c.c_void_p],
         }
         for name, types in signatures.items():
@@ -53,18 +78,44 @@ class Session:
             function.restype = c.c_int32
         self.device, self.channel = U32(), U32()
         assert self.api.PassThruOpen(None, c.byref(self.device)) == 0
-        flags = 0x100 if protocol in (5, 6) else 0x1000 if protocol == 3 else 0
-        assert self.api.PassThruConnect(self.device, protocol, flags, 500000, c.byref(self.channel)) == 0
+        if flags is None:
+            flags = 0x100 if protocol in (5, 6) else 0x1000 if protocol == 3 else 0
+        status = self.api.PassThruConnect(
+            self.device, protocol, flags, 500000, c.byref(self.channel))
+        assert status == 0
 
     def flow(self, address=0x18DA11F1):
         mask, pattern, flow = message(), message(address=address + 1), message(address=address)
         for item in (mask, pattern, flow):
             item.DataSize = 4
         mask.Data[:4] = b"\xff" * 4
+        status, identifier = self.start_filter(mask, pattern, flow)
+        assert status == 0
+        return identifier
+
+    def start_filter(self, mask, pattern, flow):
         identifier = U32()
-        assert self.api.PassThruStartMsgFilter(self.channel, 3, c.byref(mask), c.byref(pattern),
-                                             c.byref(flow), c.byref(identifier)) == 0
-        return identifier.value
+        status = self.api.PassThruStartMsgFilter(self.channel, 3, c.byref(mask), c.byref(pattern),
+                                                 c.byref(flow), c.byref(identifier))
+        return status, identifier.value
+
+    def start_periodic(self, sent, interval):
+        identifier = U32()
+        status = self.api.PassThruStartPeriodicMsg(self.channel, c.byref(sent),
+                                                   c.byref(identifier), interval)
+        return status, identifier.value
+
+    def set_data_rate(self, rate):
+        return self.config(SET_CONFIG, rate)[0]
+
+    def get_data_rate(self):
+        return self.config(GET_CONFIG)
+
+    def config(self, operation, value=0):
+        entry = SCONFIG(DATA_RATE, value)
+        request = SCONFIG_LIST(1, c.pointer(entry))
+        status = self.api.PassThruIoctl(self.channel, operation, c.byref(request), None)
+        return status, entry.Value
 
     def write(self, sent=None, timeout=1000):
         sent = sent or message()
@@ -81,7 +132,7 @@ class Session:
 
 class LegacyIOTests(unittest.TestCase):
     @contextmanager
-    def session(self, protocol=6, customize=None):
+    def session(self, protocol=6, customize=None, flags=None):
         operations = []
 
         class Peer(mock_peer.LegacyPeer):
@@ -96,7 +147,7 @@ class LegacyIOTests(unittest.TestCase):
             root = Path(temporary)
             _, legacy = install_libraries(*LIBRARIES, root)
             configure(root, server.port)
-            session = Session(legacy, protocol)
+            session = Session(legacy, protocol, flags)
             try:
                 yield session, operations
             finally:
@@ -117,6 +168,107 @@ class LegacyIOTests(unittest.TestCase):
             self.assertEqual(status, 0)
             self.assertEqual(bytes(received[0].Data[:5]), bytes.fromhex("18da11f101"))
             self.assertEqual(operations, ["select", "read"])
+
+    def test_flow_filter_accepts_the_identifier_mask_from_appendix_b(self):
+        # SAE J2534 04.04 Appendix B.1: 11-bit identifiers, mask 00 00 07 FF selects 0x7FF exactly.
+        # The response is 0x641 and the flow control is sent from 0x241.
+        with self.session(flags=0) as (session, _):
+            mask = filter_message(b"\x00\x00\x07\xff", tx_flags=0)
+            pattern = filter_message(b"\x00\x00\x06\x41", tx_flags=0)
+            flow = filter_message(b"\x00\x00\x02\x41", tx_flags=0)
+            self.assertEqual(session.start_filter(mask, pattern, flow)[0], 0)
+
+    def test_flow_filter_accepts_full_mask_with_extended_address(self):
+        with self.session() as (session, _):
+            mask = filter_message(b"\xff" * 5, tx_flags=0x180)
+            pattern = filter_message(b"\x18\xda\x11\xf1\x01", tx_flags=0x180)
+            flow = filter_message(b"\x18\xda\xf1\x11\x02", tx_flags=0x180)
+            self.assertEqual(session.start_filter(mask, pattern, flow)[0], 0)
+
+    def test_flow_filter_refuses_masks_that_match_several_identifiers(self):
+        cases = (
+            ("11-bit low nibble free", 0, b"\x00\x00\x07\xf0"),
+            ("11-bit no identifier bits", 0, b"\x00\x00\x00\x00"),
+            ("29-bit low nibble free", 0x100, b"\xff\xff\xff\xf0"),
+            ("extended address byte free", 0x180, b"\xff\xff\xff\xff\x00"),
+        )
+        for name, tx_flags, mask_bytes in cases:
+            flags = 0x100 if tx_flags & 0x100 else 0
+            with self.subTest(name), self.session(flags=flags) as (session, operations):
+                size = len(mask_bytes)
+                mask = filter_message(mask_bytes, tx_flags)
+                pattern = filter_message(bytes(size), tx_flags)
+                flow = filter_message(bytes(size), tx_flags)
+                operations.clear()
+                # ERR_NOT_SUPPORTED; a 05.00 logical channel cannot express several identifiers.
+                self.assertEqual(session.start_filter(mask, pattern, flow), (1, 0))
+                self.assertEqual(operations, [])
+
+    def rate_peer(self, refuse=False):
+        # Tracks what the firmware would hold: open ISO-TP children, and the CAN rate. A rate
+        # change with a child open is refused the way the firmware refuses it (ERR_CHANNEL_IN_USE).
+        state = {"rate": 500000, "children": set()}
+
+        def customize(peer, request, response):
+            name = request.WhichOneof("command")
+            if name == "logical_connect":
+                state["children"].add(response.id)
+            elif name == "logical_disconnect":
+                state["children"].discard(request.logical_disconnect.id)
+            elif (name == "ioctl" and request.ioctl.config
+                    and request.ioctl.config[0].parameter == DATA_RATE):
+                if request.ioctl.id == GET_CONFIG:
+                    response.config[0].value = state["rate"]
+                elif state["children"]:
+                    response.status = 0x14
+                elif refuse:
+                    response.status = 5
+                else:
+                    state["rate"] = request.ioctl.config[0].value
+
+        return state, customize
+
+    def test_retime_reopens_the_flow_filter_at_the_new_rate(self):
+        state, customize = self.rate_peer()
+        with self.session(customize=customize) as (session, operations):
+            session.flow()
+            operations.clear()
+            self.assertEqual(session.set_data_rate(250000), 0)
+            self.assertEqual(state["rate"], 250000)
+            self.assertEqual(session.get_data_rate(), (0, 250000))
+            lifecycle = [op for op in operations if op in ("logical_disconnect", "logical_connect")]
+            self.assertEqual(lifecycle, ["logical_disconnect", "logical_connect"])
+            self.assertEqual(len(state["children"]), 1)
+            self.assertEqual(session.write(), (0, 1))
+
+    def test_retime_is_refused_while_an_isotp_periodic_message_runs(self):
+        state, customize = self.rate_peer()
+        with self.session(customize=customize) as (session, operations):
+            session.flow()
+            status, _ = session.start_periodic(message(), 100)
+            self.assertEqual(status, 0)
+            operations.clear()
+            self.assertEqual(session.set_data_rate(250000), 0x14)
+            self.assertEqual(state["rate"], 500000)
+            self.assertNotIn("logical_disconnect", operations)
+            self.assertEqual(len(state["children"]), 1)
+
+    def test_a_rate_the_firmware_refuses_keeps_the_old_rate_and_the_flow_filter(self):
+        state, customize = self.rate_peer(refuse=True)
+        with self.session(customize=customize) as (session, _):
+            session.flow()
+            self.assertEqual(session.set_data_rate(250000), 5)
+            self.assertEqual(state["rate"], 500000)
+            self.assertEqual(len(state["children"]), 1)
+            self.assertEqual(session.write(), (0, 1))
+
+    def test_physical_can_retime_takes_no_endpoint_work(self):
+        state, customize = self.rate_peer()
+        with self.session(protocol=5, customize=customize) as (session, operations):
+            self.assertEqual(session.set_data_rate(250000), 0)
+            self.assertEqual(session.get_data_rate(), (0, 250000))
+            self.assertNotIn("logical_disconnect", operations)
+            self.assertNotIn("logical_connect", operations)
 
     def test_single_endpoint_buses_do_not_probe_or_drain_past_requested_message(self):
         for protocol in (1, 2, 3, 5):
@@ -316,4 +468,5 @@ if __name__ == "__main__":
     add_shard_arguments(parser)
     args, remaining = parser.parse_known_args()
     LIBRARIES = args.native.resolve(), args.legacy.resolve()
-    sys.exit(sharded_main(__file__, ["--native", str(LIBRARIES[0]), "--legacy", str(LIBRARIES[1])], remaining, args))
+    libraries = ["--native", str(LIBRARIES[0]), "--legacy", str(LIBRARIES[1])]
+    sys.exit(sharded_main(__file__, libraries, remaining, args))

@@ -1,4 +1,5 @@
 @echo off
+REM SPDX-License-Identifier: GPL-3.0-only
 setlocal EnableExtensions DisableDelayedExpansion
 
 set "INSTALL_DIR=C:\OpenDIAG"

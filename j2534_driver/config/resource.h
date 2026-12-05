@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #define IDD_CONFIG 101
 #define IDC_NAME 1001

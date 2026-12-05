@@ -27,7 +27,25 @@ TARGET_OS := linux
 else
 $(error Unsupported target "$(TARGET_TRIPLE)" from $(CC); expected Linux, macOS or MinGW)
 endif
-BUILD_DIR ?= build/$(TARGET_OS)/$(CONFIG)
+
+# A Windows target is 32-bit (i686) or 64-bit (x86_64). WIN_BITS names the output files, so
+# the two packages can be installed together, and the 64-bit build gets its own build tree.
+ifeq ($(TARGET_OS),win32)
+ifneq ($(findstring x86_64-,$(TARGET_TRIPLE)),)
+WIN_ARCH := x64
+WIN_BITS := 64
+BUILD_TARGET := win64
+else ifneq ($(findstring i686-,$(TARGET_TRIPLE)),)
+WIN_ARCH := x86
+WIN_BITS := 32
+BUILD_TARGET := win32
+else
+$(error Unsupported Windows target "$(TARGET_TRIPLE)" from $(CC); expected i686 or x86_64 MinGW)
+endif
+else
+BUILD_TARGET := $(TARGET_OS)
+endif
+BUILD_DIR ?= build/$(BUILD_TARGET)/$(CONFIG)
 
 NANOPB_DIR := ../components/nanopb/upstream
 PROTOCOL_DIR := ../protocol
@@ -61,23 +79,36 @@ GUI := config/main.cpp config/settings.cpp config/connection.cpp config/port_cla
 
 ifeq ($(TARGET_OS),win32)
 RC ?= $(CROSS_COMPILE)windres
-CPPFLAGS += -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DWINVER=0x0501 -D_WIN32_WINNT=0x0501
-CPPFLAGS += -D__USE_MINGW_ANSI_STDIO=1
+# The 32-bit baseline is Windows XP SP3 (loader 5.1); the 64-bit baseline is Windows 7 SP1
+# (loader 6.1). tools/check_wincompat.py enforces both against the linked images.
+ifeq ($(WIN_ARCH),x64)
+WIN_NT := 0x0601
+SUBSYSTEM_VERSION := 6,--minor-subsystem-version,1
+CONFIG_EXE := opendiag_config64.exe
+CORE_LDFLAGS := -Wl,--image-base,0x165000000
+LEGACY_LDFLAGS := -Wl,--image-base,0x166000000
+else
+WIN_NT := 0x0501
+SUBSYSTEM_VERSION := 5,--minor-subsystem-version,1
+CONFIG_EXE := opendiag_config.exe
 CFLAGS += -march=i686 -mtune=generic
 CXXFLAGS += -march=i686 -mtune=generic
-LDFLAGS += -static -static-libgcc -static-libstdc++ -Wl,--no-insert-timestamp
-LDFLAGS += -Wl,--major-subsystem-version,5,--minor-subsystem-version,1
-LDFLAGS += -Wl,--subsystem,windows
-PLATFORM := platform/windows.cpp
-LDLIBS += -lws2_32 -lshell32
-NATIVE_LIB := $(BUILD_DIR)/opendiag32.dll
-LEGACY_LIB := $(BUILD_DIR)/odg40432.dll
-PRODUCTS := $(NATIVE_LIB) $(LEGACY_LIB) $(BUILD_DIR)/opendiag_config.exe
-CORE_LINK := driver/opendiag32.def $(BUILD_DIR)/driver/version.res
-LEGACY_LINK := legacy/odg40432.def $(BUILD_DIR)/legacy/version.res
 # The linker's default image base depends on the output path.
 CORE_LDFLAGS := -Wl,--image-base,0x65000000
 LEGACY_LDFLAGS := -Wl,--image-base,0x66000000
+endif
+CPPFLAGS += -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DWINVER=$(WIN_NT) -D_WIN32_WINNT=$(WIN_NT)
+CPPFLAGS += -D__USE_MINGW_ANSI_STDIO=1
+LDFLAGS += -static -static-libgcc -static-libstdc++ -Wl,--no-insert-timestamp
+LDFLAGS += -Wl,--major-subsystem-version,$(SUBSYSTEM_VERSION)
+LDFLAGS += -Wl,--subsystem,windows
+PLATFORM := platform/windows.cpp
+LDLIBS += -lws2_32 -lshell32
+NATIVE_LIB := $(BUILD_DIR)/opendiag$(WIN_BITS).dll
+LEGACY_LIB := $(BUILD_DIR)/odg404$(WIN_BITS).dll
+PRODUCTS := $(NATIVE_LIB) $(LEGACY_LIB) $(BUILD_DIR)/$(CONFIG_EXE)
+CORE_LINK := driver/opendiag$(WIN_BITS).def $(BUILD_DIR)/driver/version.res
+LEGACY_LINK := legacy/odg404$(WIN_BITS).def $(BUILD_DIR)/legacy/version.res
 else
 ifeq ($(TARGET_OS),linux)
 CPPFLAGS += -D_GNU_SOURCE
@@ -125,7 +156,7 @@ $(sort $(CORE_OBJECTS) $(LEGACY_OBJECTS) $(GUI_OBJECTS)) $(BUILD_DIR)/tests/abi0
 $(call objects,$(CORE)): $(GENERATED_DIR)/j2534.pb.h
 ifeq ($(TARGET_OS),win32)
 $(BUILD_DIR)/driver/version.res $(BUILD_DIR)/legacy/version.res $(BUILD_DIR)/config/config.res: $(CONFIG_STAMP) $(VERSION_HEADER) Makefile
-$(BUILD_DIR)/config/config.res: config/resource.h config/config.manifest
+$(BUILD_DIR)/config/config.res: config/resource.h config/config.manifest config/config64.manifest
 endif
 
 .PHONY: all clean test repeat-test check-toolchain check-wincompat package
@@ -142,7 +173,7 @@ $(GENERATED_DIR)/j2534.pb.c $(GENERATED_DIR)/j2534.pb.h &: $(PROTOCOL_DIR)/j2534
 ifeq ($(TARGET_OS),win32)
 $(CORE_OBJECTS) $(LEGACY_OBJECTS) $(GUI_OBJECTS): | check-toolchain
 check-toolchain:
-	@$(PYTHON) tools/check_toolchain.py --cc "$(CC)" --cxx "$(CXX)"
+	@$(PYTHON) tools/check_toolchain.py --arch $(WIN_ARCH) --cc "$(CC)" --cxx "$(CXX)"
 else
 check-toolchain:
 	@true
@@ -173,7 +204,7 @@ $(NATIVE_LIB): $(CORE_OBJECTS) $(CORE_LINK)
 $(LEGACY_LIB): $(LEGACY_OBJECTS) $(LEGACY_LINK)
 	$(CXX) -shared $(LDFLAGS) $(LEGACY_LDFLAGS) -o "$@" $^ $(LDLIBS)
 
-$(BUILD_DIR)/opendiag_config.exe: $(GUI_OBJECTS) $(BUILD_DIR)/config/config.res
+$(BUILD_DIR)/$(CONFIG_EXE): $(GUI_OBJECTS) $(BUILD_DIR)/config/config.res
 	$(CXX) -mwindows $(LDFLAGS) -o "$@" $^ $(LDLIBS) -luser32 -lgdi32 -lshell32 -ladvapi32 -lversion
 
 # Linux needs a device path in COM (/dev/ttyACMx), so it gets its own template.
@@ -224,9 +255,9 @@ else
 test repeat-test:
 	@echo "Unit tests are native host only: make test" >&2; exit 2
 check-wincompat: all $(BUILD_DIR)/tests/abi0404.o $(BUILD_DIR)/tests/abi0500.o
-	$(PYTHON) tools/check_wincompat.py "$(BUILD_DIR)"
+	$(PYTHON) tools/check_wincompat.py --arch $(WIN_ARCH) "$(BUILD_DIR)"
 package: check-wincompat
-	$(PYTHON) tools/package.py "$(BUILD_DIR)"
+	$(PYTHON) tools/package.py --arch $(WIN_ARCH) "$(BUILD_DIR)"
 endif
 
 clean:

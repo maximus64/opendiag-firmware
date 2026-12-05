@@ -16,6 +16,7 @@
 #include "driver/gpio.h"
 #include "pinout.h"
 #include "board_features.h"
+#include "can_rate.h"
 
 /* The claim holder's ear on this bus; see bus_listener_t. */
 static bus_listener_t listener;
@@ -490,14 +491,7 @@ static esp_err_t can_setup(int baud_rate, bool manual, bool listen_only) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    switch (baud_rate) {
-    case 1000000:
-    case 500000:
-    case 250000:
-    case 125000:
-    case 50000:
-        break;
-    default:
+    if (baud_rate < 0 || !can_rate_supported((uint32_t)baud_rate)) {
         ESP_LOGE(TAG, "Unsupported CAN baud rate %d\n", baud_rate);
         return ESP_ERR_INVALID_ARG;
     }

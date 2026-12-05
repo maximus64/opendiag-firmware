@@ -3,10 +3,14 @@
 # Add --verify after firmware to build every board twice and compare the ZIPs.
 # Add --board <id> after firmware to build and export only that board.
 services:
+  # Builds the 32-bit and 64-bit Windows driver packages. Add --arch x86 or --arch x64 after
+  # j2534-driver to build only one.
   j2534-driver:
     build:
       context: .
       dockerfile: j2534_driver/Dockerfile
+      args:
+        OPENDIAG_CONFIG: ${OPENDIAG_CONFIG:-release}
     platform: linux/amd64
     init: true
     entrypoint: ["bash", "j2534_driver/tools/docker_build.sh"]

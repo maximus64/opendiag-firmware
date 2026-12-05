@@ -5,9 +5,8 @@
 #include <stdint.h>
 
 #ifdef _WIN32
-#if defined(_WIN64)
-#error OpenDIAG supports the 32-bit Windows J2534 ABI only
-#endif
+// Windows is ILP32 or LLP64, so `unsigned long` is 32 bits in the 32- and 64-bit ABIs and the
+// J2534 scalar width holds either way. The check below fails the build if that ever changes.
 typedef unsigned long J2534_ULONG;
 typedef long J2534_LONG;
 #define J2534_CALL __stdcall

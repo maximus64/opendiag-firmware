@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 #
 # Formats the firmware sources with clang-format (see .clang-format).
 #

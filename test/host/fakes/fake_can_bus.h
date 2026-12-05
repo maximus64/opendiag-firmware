@@ -76,6 +76,10 @@ void fake_can_tx_end_lag_us(uint32_t lag_us);
 /** Makes can_bus_setup() refuse, to exercise a driver that will not start. */
 void fake_can_fail_setup(bool fail);
 
+/** Makes the next @p count can_bus_setup() calls fail, then setup succeeds
+ * again. */
+void fake_can_fail_next_setups(int count);
+
 /** Called inside setup/teardown to exercise a reserved, inactive CAN claim. */
 void fake_can_on_lifecycle(void (*hook)(void));
 

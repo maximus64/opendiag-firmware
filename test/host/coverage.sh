@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 #
 # Runs the suites and reports line coverage of the firmware sources.
 #

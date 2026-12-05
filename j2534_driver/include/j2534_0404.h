@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Base definitions follow SAE J2534-1 Revised DEC2004 (API 04.04). The SAE J2534-2 section
+// near the end is separate. See j2534_driver/README.md, References.
 #pragma once
 #include "j2534_types.h"
 
@@ -67,19 +69,30 @@
 #define P3_MAX 0x0000000BUL
 #define P4_MIN 0x0000000CUL
 #define P4_MAX 0x0000000DUL
+#define W1 0x0000000EUL
+#define W2 0x0000000FUL
+#define W3 0x00000010UL
+#define W4 0x00000011UL
+#define W5 0x00000012UL
+#define TIDLE 0x00000013UL
+#define TINIL 0x00000014UL
+#define TWUP 0x00000015UL
+#define PARITY 0x00000016UL
+#define W0 0x00000019UL
+#define T1_MAX 0x0000001AUL
+#define T2_MAX 0x0000001BUL
+#define T3_MAX 0x00000024UL
+#define T4_MAX 0x0000001CUL
+#define T5_MAX 0x0000001DUL
+// Spellings used by earlier revisions of this header and by j2534.h (05.00).
+// Same values as j2534.h. The two headers are still mutually exclusive in one translation unit.
 #define W1_MAX 0x0000000EUL
 #define W2_MAX 0x0000000FUL
 #define W3_MAX 0x00000010UL
 #define W4_MIN 0x00000011UL
 #define W5_MIN 0x00000012UL
-#define TIDLE 0x00000013UL
-#define TINIL 0x00000014UL
-#define TWUP 0x00000015UL
-#define PARITY 0x00000016UL
 #define W0_MIN 0x00000019UL
-#define T1_MAX 0x0000001AUL
 #define T2_MIN 0x0000001BUL
-#define T4_MAX 0x0000001CUL
 #define T5_MIN 0x0000001DUL
 #define ISO15765_BS 0x0000001EUL
 #define ISO15765_STMIN 0x0000001FUL
@@ -88,7 +101,6 @@
 #define BS_TX 0x00000022UL
 #define STMIN_TX 0x00000023UL
 #define ISO15765_WFT_MAX 0x00000025UL
-#define J1962_PINS 0x00008001UL
 
 #define PASS_FILTER 0x00000001UL
 #define BLOCK_FILTER 0x00000002UL
@@ -112,22 +124,6 @@
 #define SHORT_TO_GROUND 0xFFFFFFFEUL
 #define VOLTAGE_OFF 0xFFFFFFFFUL
 
-#define START_REPEAT_MESSAGE 0x00008004UL
-#define QUERY_REPEAT_MESSAGE 0x00008005UL
-#define STOP_REPEAT_MESSAGE 0x00008006UL
-#define GET_DEVICE_INFO 0x0000800CUL
-#define GET_PROTOCOL_INFO 0x0000800DUL
-#define J1850PWM_SUPPORTED 0x00000002UL
-#define J1850VPW_SUPPORTED 0x00000003UL
-#define ISO9141_SUPPORTED 0x00000004UL
-#define ISO14230_SUPPORTED 0x00000005UL
-#define CAN_SUPPORTED 0x00000006UL
-#define ISO15765_SUPPORTED 0x00000007UL
-#define MAX_REPEAT_MESSAGING 0x00000008UL
-#define MAX_REPEAT_MESSAGING_LENGTH 0x00000009UL
-#define REPEAT_MESSAGE_UNTIL_MATCH 0x00000000UL
-#define REPEAT_MESSAGE_WHILE_MATCH 0x00000001UL
-
 #pragma pack(push, 1)
 typedef struct {
     J2534_ULONG ProtocolID;
@@ -138,12 +134,6 @@ typedef struct {
     J2534_ULONG ExtraDataIndex;
     unsigned char Data[4128];
 } PASSTHRU_MSG;
-
-typedef struct {
-    J2534_ULONG TimeInterval;
-    J2534_ULONG Condition;
-    PASSTHRU_MSG RepeatMsgData[3];
-} REPEAT_MSG_SETUP;
 
 typedef struct {
     J2534_ULONG Parameter;
@@ -170,6 +160,34 @@ typedef struct {
     J2534_ULONG NumOfBytes;
     unsigned char *BytePtr;
 } SBYTE_ARRAY;
+#pragma pack(pop)
+
+// SAE J2534-2 extensions, not part of the base 04.04 API. The 04.04 specification reserves
+// 0x8000 to 0xFFFF for SAE J2534-2, so these IDs and structures are kept apart from the
+// base definitions above. The driver's 04.04 shim implements them. See j2534_driver/README.md.
+#define J1962_PINS 0x00008001UL
+#define START_REPEAT_MESSAGE 0x00008004UL
+#define QUERY_REPEAT_MESSAGE 0x00008005UL
+#define STOP_REPEAT_MESSAGE 0x00008006UL
+#define GET_DEVICE_INFO 0x0000800CUL
+#define GET_PROTOCOL_INFO 0x0000800DUL
+#define J1850PWM_SUPPORTED 0x00000002UL
+#define J1850VPW_SUPPORTED 0x00000003UL
+#define ISO9141_SUPPORTED 0x00000004UL
+#define ISO14230_SUPPORTED 0x00000005UL
+#define CAN_SUPPORTED 0x00000006UL
+#define ISO15765_SUPPORTED 0x00000007UL
+#define MAX_REPEAT_MESSAGING 0x00000008UL
+#define MAX_REPEAT_MESSAGING_LENGTH 0x00000009UL
+#define REPEAT_MESSAGE_UNTIL_MATCH 0x00000000UL
+#define REPEAT_MESSAGE_WHILE_MATCH 0x00000001UL
+
+#pragma pack(push, 1)
+typedef struct {
+    J2534_ULONG TimeInterval;
+    J2534_ULONG Condition;
+    PASSTHRU_MSG RepeatMsgData[3];
+} REPEAT_MSG_SETUP;
 #pragma pack(pop)
 
 #ifdef __cplusplus

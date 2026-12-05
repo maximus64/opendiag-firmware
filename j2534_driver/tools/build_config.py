@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """Invalidate objects when the selected compiler or build flags change."""
 import json
 from pathlib import Path

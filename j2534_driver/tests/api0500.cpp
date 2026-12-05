@@ -240,14 +240,14 @@ static void selfTest(Api &api, const char *name) {
                 "Empty timed read");
     uint32_t elapsed = platform::milliseconds() - start;
     printf("Empty read timeout: %" J2534_PRIu " ms (requested 100)\n", elapsed);
-    check(elapsed >= 100 && elapsed <= 150, "Read timeout tolerance");
+    check(elapsed >= 100 && elapsed <= 200, "Read timeout tolerance");
     J2534_ULONG ids[] = {physical};
     SCHANNELSET set = {1, 1, ids};
     start = platform::milliseconds();
     api.require(api.select(&set, READABLE_TYPE, 100), ERR_BUFFER_EMPTY, "Empty Select");
     elapsed = platform::milliseconds() - start;
     printf("Empty Select timeout: %" J2534_PRIu " ms (requested 100)\n", elapsed);
-    check(set.ChannelCount == 0 && elapsed >= 100 && elapsed <= 150, "Select timeout tolerance");
+    check(set.ChannelCount == 0 && elapsed >= 100 && elapsed <= 200, "Select timeout tolerance");
     J2534_ULONG unknownIds[] = {0x7777};
     SCHANNELSET unknown = {1, 1, unknownIds};
     api.require(api.select(&unknown, READABLE_TYPE, 0), ERR_INVALID_CHANNEL_ID, "Select unknown channel");

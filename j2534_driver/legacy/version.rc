@@ -15,7 +15,11 @@ BEGIN
    VALUE "FileVersion", OPENDIAG_VERSION_STRING "\0"
    VALUE "ProductName", "OpenDIAG\0"
    VALUE "ProductVersion", OPENDIAG_VERSION_STRING "\0"
+#ifdef _WIN64
+   VALUE "OriginalFilename", "odg40464.dll\0"
+#else
    VALUE "OriginalFilename", "odg40432.dll\0"
+#endif
   END
  END
  BLOCK "VarFileInfo"

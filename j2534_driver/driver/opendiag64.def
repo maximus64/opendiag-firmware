@@ -1,0 +1,23 @@
+LIBRARY opendiag64
+EXPORTS
+    PassThruOpen @1
+    PassThruClose @2
+    PassThruConnect @3
+    PassThruDisconnect @4
+    PassThruReadMsgs @5
+    PassThruStartPeriodicMsg @7
+    PassThruStopPeriodicMsg @8
+    PassThruStartMsgFilter @9
+    PassThruStopMsgFilter @10
+    PassThruSetProgrammingVoltage @11
+    PassThruReadVersion @12
+    PassThruGetLastError @13
+    PassThruIoctl @14
+    PassThruQueueMsgs @15
+    PassThruScanForDevices @16
+    PassThruGetNextDevice @17
+    PassThruLogicalConnect @18
+    PassThruLogicalDisconnect @19
+    PassThruSelect @20
+    OpenDiagLogicalConnect0404 @21
+    OpenDiagWakeWait0404 @22

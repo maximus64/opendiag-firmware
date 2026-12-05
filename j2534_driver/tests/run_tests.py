@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """Build and run native host contract tests against isolated loopback peers."""
 import argparse
 import concurrent.futures
@@ -735,7 +736,7 @@ def main():
     generated.mkdir(parents=True, exist_ok=True)
     protocol = project.parent / "protocol"
     try:
-        import google.protobuf
+        importlib.import_module("google.protobuf")
     except ImportError as error:
         raise SystemExit("Install Python protobuf, or set PYTHON to the repository .venv/bin/python") from error
     subprocess.run(["protoc", f"-I{protocol}", f"--python_out={generated}",
@@ -749,6 +750,7 @@ def main():
     cases = [("0500", "selftest", "elm"), ("0500", "contract", "elm"),
              ("0404", "selftest", "elm"), ("0404", "contract", "elm"),
              ("0500", "selftest", "drop-first")]
+
     # Each case owns a temporary directory, an ephemeral port and its own endpoint lease,
     # so they only ever waited on each other's startup handshakes. Run them together.
     def run_case(case):

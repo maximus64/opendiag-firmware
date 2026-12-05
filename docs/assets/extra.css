@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
 /* GitHub's [!CAUTION] alert becomes a "caution" admonition, which the theme has no style for. It
    marks the commands that energise connector pins, so it takes the red "danger" look. */
 .md-typeset .admonition.caution {

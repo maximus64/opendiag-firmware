@@ -1921,8 +1921,11 @@ TEST(physical_config_exposes_only_the_bus_parameters) {
     TEST_ASSERT_EQUAL_INT(J2534_OK,
                           config_call(ch, true, BUS_P_DATA_RATE, 500000));
     TEST_ASSERT_EQUAL_INT(J2534_VALUE,
-                          config_call(ch, true, BUS_P_DATA_RATE, 250000));
+                          config_call(ch, true, BUS_P_DATA_RATE, 400000));
     TEST_ASSERT_EQUAL_INT(500000, config_get(ch, BUS_P_DATA_RATE));
+    TEST_ASSERT_EQUAL_INT(J2534_OK,
+                          config_call(ch, true, BUS_P_DATA_RATE, 250000));
+    TEST_ASSERT_EQUAL_INT(250000, config_get(ch, BUS_P_DATA_RATE));
 
     TEST_ASSERT_EQUAL_INT(J2534_VALUE,
                           config_call(ch, true, BUS_P_LOOPBACK, 2));

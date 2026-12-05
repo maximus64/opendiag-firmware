@@ -169,23 +169,37 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
-      - name: Test and build driver package
+      # Builds the 32-bit and 64-bit packages. The script builds each twice from a clean tree and
+      # fails if the two ZIPs differ.
+      - name: Test and build driver packages
         run: |
           mkdir -p build/docker
           docker compose --progress plain run --rm --build -T j2534-driver
 
-      - name: Verify driver package
+      - name: Verify driver packages
         run: |
-          verification_dir=$(mktemp -d)
-          trap 'rm -rf -- "$verification_dir"' EXIT
-          unzip build/docker/opendiag-j2534-driver-windows-x86.zip -d "$verification_dir"
-          (cd "$verification_dir" && sha256sum --check SHA256SUMS)
+          verification_root=$(mktemp -d)
+          trap 'rm -rf -- "$verification_root"' EXIT
+          for arch in x86 x64; do
+            verification_dir="$verification_root/$arch"
+            unzip "build/docker/opendiag-j2534-driver-windows-$arch.zip" -d "$verification_dir"
+            (cd "$verification_dir" && sha256sum --check SHA256SUMS)
+          done
 
-      - name: Upload driver package
+      - name: Upload 32-bit driver package
         uses: actions/upload-artifact@v7
         with:
           name: opendiag-j2534-driver-windows-x86.zip
           path: build/docker/opendiag-j2534-driver-windows-x86.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload 64-bit driver package
+        uses: actions/upload-artifact@v7
+        with:
+          name: opendiag-j2534-driver-windows-x64.zip
+          path: build/docker/opendiag-j2534-driver-windows-x64.zip
           archive: false
           if-no-files-found: error
           retention-days: 30
