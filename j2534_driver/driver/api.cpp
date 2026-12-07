@@ -176,7 +176,19 @@ static J2534_LONG rpc(const opendiag_Request &request,
 // The firmware contract this driver was built against. A mismatch means firmware and
 // driver came from different protocol revisions, so name the field that differs instead
 // of failing blind: PassThruGetLastError is the only channel a host application has.
-static const uint32_t REQUIRED_WIRE = 3;
+// Wire revisions this driver speaks, as a set: 3, and 4, which adds batched reads and a receive
+// ring size on Connect that this driver never asks for. A revision 4 device answers every request
+// the driver sends as revision 3 did, so one code path serves both. Anything else is refused.
+static const uint32_t ACCEPTED_WIRE[] = {3, 4};
+
+static bool wireAccepted(uint32_t wire) {
+    for (uint32_t accepted : ACCEPTED_WIRE) {
+        if (wire == accepted) {
+            return true;
+        }
+    }
+    return false;
+}
 static const uint32_t REQUIRED_API = 0x0500;
 static const uint32_t REQUIRED_RPC = 4608;
 // The firmware chooses its fragment size; anything from a sane minimum to a whole RPC works.
@@ -215,8 +227,14 @@ static bool compatible(Link &link, opendiag_Capabilities *capabilities = NULL) {
     }
 
     const opendiag_Capabilities &caps = response.capabilities;
-    if (caps.wire_version != REQUIRED_WIRE) {
-        return contractMismatch("wire", caps.wire_version, REQUIRED_WIRE);
+    if (!wireAccepted(caps.wire_version)) {
+        platform::format(detail,
+                         sizeof(detail),
+                         "firmware wire %u, driver needs %u or %u; update one of them",
+                         (unsigned)caps.wire_version,
+                         (unsigned)ACCEPTED_WIRE[0],
+                         (unsigned)ACCEPTED_WIRE[1]);
+        return false;
     }
     if (caps.api_version != REQUIRED_API) {
         // J2534 API versions read as 0500/0404, so decimal would only confuse.

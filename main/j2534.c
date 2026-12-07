@@ -9,15 +9,32 @@
 #include "can_rate.h"
 #include "isotp.h"
 #include "j2534.pb.h"
+#include "j2534_rx.h"
 #include "j2534_scheduler.h"
 #include "kline_codec.h"
 #include "pb_decode.h"
 #include "pb_encode.h"
+#include "rx_config.h"
 
 #define CHANNELS (J2534_PHYSICAL_MAX + J2534_LOGICAL_MAX)
-#define RX_BYTES 8192u
 #define MSG_HEADER 28u
 #define TX_BYTES (J2534_DATA_MAX + MSG_HEADER)
+
+/* The longest encoding of one RxFrame in Response.batch: rx_status 3 bytes (a
+ * 12-bit value), timestamp 6, data 14 (tag, length, 4-byte identifier and 8
+ * bytes), indication 2, and 2 for the entry's own tag and length. */
+#define RX_FRAME_ENCODED_MAX 27u
+/* The rest of a batched Response: status, count and the like. */
+#define BATCH_RESPONSE_OVERHEAD 32u
+
+_Static_assert(J2534_READ_BATCH_MAX <=
+                   sizeof(((opendiag_Response *)0)->batch) /
+                       sizeof(((opendiag_Response *)0)->batch[0]),
+               "Response.batch (protocol/j2534.options) holds the batch cap");
+_Static_assert(J2534_READ_BATCH_MAX *RX_FRAME_ENCODED_MAX +
+                       BATCH_RESPONSE_OVERHEAD <=
+                   J2534_RPC_MAX,
+               "a full batch fits one RPC");
 
 _Static_assert(J2534_PERIODIC_MAX == J2534_SCHEDULE_SLOTS &&
                    J2534_REPEAT_MAX == J2534_SCHEDULE_SLOTS,
@@ -87,13 +104,12 @@ typedef struct {
     uint32_t echo;
     vif_bus_t bus;
 
-    uint8_t *rx;
+    /* This channel's own receive ring: sized for its kind, with its own
+     * overflow state, shared with no other channel. */
+    j2534_rx_ring_t rx;
     uint8_t *tx;
     uint8_t *assembly;
-    size_t rx_head;
-    size_t rx_used;
     size_t tx_len;
-    bool overflow;
     bool tx_active;
     bool link_down;
 
@@ -200,7 +216,7 @@ static uint32_t bus_error(int rc) {
 static void cancel_channel_tx(channel_t *channel);
 
 static void release_channel(channel_t *channel) {
-    free(channel->rx);
+    j2534_rx_close(&channel->rx);
     free(channel->tx);
     free(channel->assembly);
     memset(channel, 0, sizeof(*channel));
@@ -230,11 +246,10 @@ static channel_t *allocate_channel(bool logical) {
         if (channel->id)
             continue;
 
-        channel->rx = malloc(RX_BYTES);
         channel->tx = malloc(TX_BYTES);
         if (logical)
             channel->assembly = malloc(ISOTP_MAX_PAYLOAD + 5);
-        if (!channel->rx || !channel->tx || (logical && !channel->assembly)) {
+        if (!channel->tx || (logical && !channel->assembly)) {
             release_channel(channel);
             return NULL;
         }
@@ -244,41 +259,38 @@ static channel_t *allocate_channel(bool logical) {
     return NULL;
 }
 
-static void ring_copy(channel_t *channel, size_t offset, uint8_t *data,
-                      size_t len, bool write) {
-    size_t pos = (channel->rx_head + offset) % RX_BYTES;
-    for (size_t i = 0; i < len; i++) {
-        if (write)
-            channel->rx[pos] = data[i];
-        else
-            data[i] = channel->rx[pos];
-        pos = (pos + 1) % RX_BYTES;
-    }
+/* Opens the channel's receive ring, sized for its kind. A CAN channel is the
+ * one that can take a flood, so it asks for the large ring and takes what the
+ * heap can give down to the floor; every other kind takes the floor. Fails only
+ * when the floor itself cannot be had. */
+static bool open_rx_ring(channel_t *channel) {
+    size_t preferred = channel->protocol == J2534_CAN
+                           ? J2534_RX_CAN_RING_BYTES
+                           : J2534_RX_RING_FLOOR_BYTES;
+
+    return j2534_rx_open(&channel->rx, preferred, J2534_RX_RING_FLOOR_BYTES);
 }
 
 static void enqueue_rx(channel_t *channel, uint32_t handle, uint32_t status,
                        uint32_t timestamp, const uint8_t *data, size_t len,
                        bool indication) {
     size_t total = MSG_HEADER + len;
-    if (total > RX_BYTES - channel->rx_used) {
-        channel->overflow = true;
+    if (!j2534_rx_reserve(&channel->rx, total))
         return;
-    }
+
     uint8_t header[MSG_HEADER];
 
     j2534_put32(header, channel->protocol);
     j2534_put32(header + 4, handle);
     j2534_put32(header + 8,
-                status | (channel->overflow ? J2534_RX_OVERFLOW : 0));
+                status | (channel->rx.overflow ? J2534_RX_OVERFLOW : 0));
     j2534_put32(header + 12, 0);
     j2534_put32(header + 16, timestamp);
     j2534_put32(header + 20, len);
     j2534_put32(header + 24, indication ? 0 : len);
-    ring_copy(channel, channel->rx_used, header, sizeof(header), true);
-    ring_copy(channel, channel->rx_used + MSG_HEADER, (uint8_t *)data, len,
-              true);
-    channel->rx_used += total;
-    channel->overflow = false;
+    j2534_rx_write(&channel->rx, 0, header, sizeof(header));
+    j2534_rx_write(&channel->rx, MSG_HEADER, data, len);
+    j2534_rx_commit(&channel->rx, total);
 }
 
 static bool filter_accepts(channel_t *channel, const uint8_t *data, size_t len,
@@ -804,11 +816,11 @@ static void poll_rx(channel_t *channel) {
             continue;
         }
         if (msg.status & BUS_RX_BUFFER_OVERFLOW) {
-            channel->overflow = true;
+            j2534_rx_mark_lost(&channel->rx);
             j2534_schedule_receive_lost(&channel->scheduler);
             for (unsigned i = J2534_PHYSICAL_MAX; i < CHANNELS; i++)
                 if (channels[i].parent == channel->id) {
-                    channels[i].overflow = true;
+                    j2534_rx_mark_lost(&channels[i].rx);
                     j2534_schedule_receive_lost(&channels[i].scheduler);
                 }
         }
@@ -1068,6 +1080,12 @@ static uint32_t connect_channel(const opendiag_Connect *req) {
     channel->rate = rate;
     /* Nothing received yet, so nothing left behind; what comes will wake. */
     channel->rx_drained = true;
+    /* Before the bus is claimed: a ring that cannot be had must not leave a
+     * claim behind. */
+    if (!open_rx_ring(channel)) {
+        release_channel(channel);
+        return J2534_LIMIT;
+    }
     vif_bus_cfg_t cfg = {.bitrate = rate,
                          .manual_recovery = true,
                          .listen_only = !!(flags & J2534_CONNECT_LISTEN_ONLY)};
@@ -1110,6 +1128,7 @@ static uint32_t connect_channel(const opendiag_Connect *req) {
         return rc == BUS_ERR_BUS_BUSY ? J2534_CONFLICT : J2534_VALUE;
     }
     response.id = channel->id;
+    response.rx_queue_bytes = channel->rx.size;
     return J2534_OK;
 }
 
@@ -1155,6 +1174,10 @@ static uint32_t logical_connect(channel_t *parent,
     channel->parent = parent->id;
     channel->bus = parent->bus;
     channel->protocol = J2534_ISOTP;
+    if (!open_rx_ring(channel)) {
+        release_channel(channel);
+        return J2534_LIMIT;
+    }
     channel->flags = flags;
     channel->local_flags = local_flags;
     channel->remote_flags = remote_flags;
@@ -1175,6 +1198,7 @@ static uint32_t logical_connect(channel_t *parent,
     isotp_tx_init(&channel->iso_tx, &channel->config);
 
     response.id = channel->id;
+    response.rx_queue_bytes = channel->rx.size;
     return J2534_OK;
 }
 
@@ -1295,8 +1319,7 @@ static uint32_t retime_can(channel_t *channel, uint32_t rate) {
     if (vif_bus_open(VIF_OWNER_LINK, VIF_BUS_CAN, &cfg) == ESP_OK) {
         channel->rate = rate;
         /* Frames from the old rate must not reach the client. */
-        channel->rx_head = channel->rx_used = 0;
-        channel->overflow = false;
+        j2534_rx_reset(&channel->rx);
         channel->rx_drained = true;
         return J2534_OK;
     }
@@ -1456,8 +1479,7 @@ static uint32_t ioctl_request(channel_t *channel, const opendiag_Ioctl *req) {
         poll_rx(physical);
         if (!physical->rx_drained)
             poll_rx(physical);
-        channel->rx_head = channel->rx_used = 0;
-        channel->overflow = false;
+        j2534_rx_reset(&channel->rx);
         if (channel->parent) {
             channel->rx_generation++;
             channel->flow_control_pending = false;
@@ -1627,7 +1649,9 @@ static uint32_t read_capabilities(void) {
         .periodic_per_channel = J2534_PERIODIC_MAX,
         .fragment_bytes = J2534_FRAGMENT_MAX,
         .rpc_bytes = J2534_RPC_MAX,
-        .rx_queue_bytes = RX_BYTES,
+        .rx_queue_bytes = J2534_RX_CAN_RING_BYTES,
+        .rx_queue_min_bytes = J2534_RX_RING_FLOOR_BYTES,
+        .read_batch_max = J2534_READ_BATCH_MAX,
         .tx_queue_messages = 1,
         .fast_init_max_data = BUS_INIT_MSG_MAX,
         .repeat_per_channel = J2534_REPEAT_MAX,
@@ -1653,10 +1677,20 @@ static uint32_t select_channels(const opendiag_Select *select) {
     for (unsigned i = 0; i < select->channels_count; i++) {
         channel_t *channel = find_channel(select->channels[i]);
 
-        if (channel->rx_used)
+        if (channel->rx.used)
             response.channels[response.channels_count++] = channel->id;
     }
     return J2534_OK;
+}
+
+/* What a Read of an empty ring answers: OVERFLOW once if frames were lost, then
+ * EMPTY, so the host learns of a loss exactly once and where it fell. */
+static uint32_t empty_status(channel_t *channel) {
+    if (channel->rx.overflow) {
+        channel->rx.overflow = false;
+        return J2534_OVERFLOW;
+    }
+    return J2534_EMPTY;
 }
 
 static uint32_t read_message(channel_t *channel) {
@@ -1664,14 +1698,10 @@ static uint32_t read_message(channel_t *channel) {
     uint8_t header[MSG_HEADER];
     size_t total;
 
-    if (!channel->rx_used) {
-        if (channel->overflow) {
-            channel->overflow = false;
-            return J2534_OVERFLOW;
-        }
-        return J2534_EMPTY;
-    }
-    ring_copy(channel, 0, header, MSG_HEADER, false);
+    if (!channel->rx.used)
+        return empty_status(channel);
+
+    j2534_rx_peek(&channel->rx, 0, header, MSG_HEADER);
     message->protocol = j2534_u32(header);
     message->handle = j2534_u32(header + 4);
     message->rx_status = j2534_u32(header + 8);
@@ -1679,14 +1709,76 @@ static uint32_t read_message(channel_t *channel) {
     message->timestamp_us = j2534_u32(header + 16);
     message->data.size = j2534_u32(header + 20);
     message->extra_data_index = j2534_u32(header + 24);
-    ring_copy(channel, MSG_HEADER, message->data.bytes, message->data.size,
-              false);
+    j2534_rx_peek(&channel->rx, MSG_HEADER, message->data.bytes,
+                  message->data.size);
     total = MSG_HEADER + message->data.size;
-    channel->rx_head = (channel->rx_head + total) % RX_BYTES;
-    channel->rx_used -= total;
+    j2534_rx_consume(&channel->rx, total);
     response.has_message = true;
     response.count = 1;
     return J2534_OK;
+}
+
+/* Whether the message at the head of the ring survives the compact RxFrame: it
+ * has no handle and no tx flags (so it is not a transmit indication), its data
+ * fits, and extra_data_index is either the length or zero, the two values a
+ * received frame and an indication carry. Anything else keeps the single
+ * message form, which loses nothing. */
+static bool batchable(const uint8_t header[MSG_HEADER]) {
+    uint32_t len = j2534_u32(header + 20);
+    uint32_t extra = j2534_u32(header + 24);
+
+    return !j2534_u32(header + 4) && !j2534_u32(header + 12) &&
+           len <= sizeof(((opendiag_RxFrame *)0)->data.bytes) &&
+           (extra == len || !extra);
+}
+
+/* A Read that asked for several frames. Returns what is already received, up to
+ * @p max, oldest first, and never waits for more: the wait for the first frame
+ * is the caller's. The overflow mark rides on the frame that carries it, as in
+ * the single form, so the host sees where frames were lost. A head message that
+ * cannot be batched is answered as a single message, and one that is met after
+ * some frames ends the batch to be returned by the next Read. */
+static uint32_t read_batch(channel_t *channel, uint32_t max) {
+    uint8_t header[MSG_HEADER];
+    unsigned count = 0;
+
+    if (!channel->rx.used)
+        return empty_status(channel);
+
+    while (count < max && channel->rx.used) {
+        opendiag_RxFrame *frame = &response.batch[count];
+        uint32_t len;
+
+        j2534_rx_peek(&channel->rx, 0, header, MSG_HEADER);
+        if (!batchable(header))
+            break;
+
+        len = j2534_u32(header + 20);
+        frame->rx_status = j2534_u32(header + 8);
+        frame->timestamp_us = j2534_u32(header + 16);
+        frame->data.size = len;
+        frame->indication = len && !j2534_u32(header + 24);
+        j2534_rx_peek(&channel->rx, MSG_HEADER, frame->data.bytes, len);
+        j2534_rx_consume(&channel->rx, MSG_HEADER + len);
+        count++;
+    }
+    if (!count)
+        return read_message(channel);
+
+    response.batch_count = count;
+    response.count = count;
+    return J2534_OK;
+}
+
+/* A Read request. Only a physical CAN channel batches, and only when the host
+ * asks for more than one; every other Read is answered exactly as before. */
+static uint32_t read_request(channel_t *channel) {
+    uint32_t max = request.command.read.max_messages;
+
+    if (max > 1 && channel->protocol == J2534_CAN && !channel->parent)
+        return read_batch(
+            channel, max > J2534_READ_BATCH_MAX ? J2534_READ_BATCH_MAX : max);
+    return read_message(channel);
 }
 
 static uint32_t queue_message(channel_t *channel, const opendiag_Queue *queue) {
@@ -1988,7 +2080,7 @@ static uint32_t dispatch_channel_request(const opendiag_Request *req) {
 
     switch (req->which_command) {
     case opendiag_Request_read_tag:
-        return read_message(channel);
+        return read_request(channel);
     case opendiag_Request_queue_tag:
         return queue_message(channel, &req->command.queue);
     case opendiag_Request_start_periodic_tag:
@@ -2203,4 +2295,39 @@ void j2534_core_stop(void) {
     for (unsigned i = 0; i < CHANNELS; i++)
         release_channel(&channels[i]);
     device = 0;
+}
+
+void j2534_print_rx_stat(void) {
+    bool any = false;
+
+    for (unsigned i = 0; i < CHANNELS; i++) {
+        const channel_t *channel = &channels[i];
+        const j2534_rx_ring_t *rx = &channel->rx;
+
+        if (!channel->id)
+            continue;
+
+        any = true;
+        printf("channel %lu (%s, protocol 0x%lx):\n",
+               (unsigned long)channel->id,
+               channel->parent ? "logical" : "physical",
+               (unsigned long)channel->protocol);
+        printf("  ring: %lu bytes granted (asked %lu, floor %lu)\n",
+               (unsigned long)rx->size,
+               (unsigned long)(channel->protocol == J2534_CAN
+                                   ? J2534_RX_CAN_RING_BYTES
+                                   : J2534_RX_RING_FLOOR_BYTES),
+               (unsigned long)J2534_RX_RING_FLOOR_BYTES);
+        printf("  now: %lu bytes, %lu messages\n", (unsigned long)rx->used,
+               (unsigned long)rx->messages);
+        printf("  high water: %lu bytes, %lu messages\n",
+               (unsigned long)rx->high_water_bytes,
+               (unsigned long)rx->high_water_messages);
+        printf("  stored: %lu, dropped (ring full): %lu, bus reported lost: "
+               "%lu\n",
+               (unsigned long)rx->stored, (unsigned long)rx->dropped,
+               (unsigned long)rx->marked);
+    }
+    if (!any)
+        printf("no J2534 channel open\n");
 }

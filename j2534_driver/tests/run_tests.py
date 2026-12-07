@@ -340,9 +340,33 @@ def test_config_override(native_path, legacy_path, peer):
     print("PASS config errors clear scan results and remain available through both open APIs")
 
 
+class Packed(ctypes.Structure):
+    _pack_ = 1
+    _layout_ = "ms"
+
+
+class Message(Packed):
+    _fields_ = [(name, ctypes.c_uint32) for name in (
+        "ProtocolID", "MsgHandle", "RxStatus", "TxFlags", "Timestamp", "DataLength",
+        "ExtraDataIndex")] + [("DataBuffer", ctypes.POINTER(ctypes.c_ubyte)),
+                              ("DataBufferSize", ctypes.c_uint32)]
+
+
+class Resource(Packed):
+    _fields_ = [("Connector", ctypes.c_uint32), ("NumOfResources", ctypes.c_uint32),
+                ("ResourceListPtr", ctypes.POINTER(ctypes.c_uint32))]
+
+
+class ChannelSet(Packed):
+    _fields_ = [("ChannelCount", ctypes.c_uint32), ("ChannelThreshold", ctypes.c_uint32),
+                ("ChannelList", ctypes.POINTER(ctypes.c_uint32))]
+
+
 def test_contract_mismatch(native_path, legacy_path, peer):
     """A protocol mismatch must name the offending field instead of failing blind."""
-    cases = [({"wire_version": 2}, "wire 2, driver needs 3"),
+    cases = [({"wire_version": 2}, "wire 2, driver needs 3 or 4"),
+             ({"wire_version": 5}, "wire 5, driver needs 3 or 4"),
+             ({"wire_version": 0}, "wire 0, driver needs 3 or 4"),
              ({"api_version": 0x404}, "API 0404, driver needs 0500"),
              ({"fragment_bytes": 32}, "fragment 32, driver needs 64 to 4608"),
              ({"rpc_bytes": 2048}, "RPC 2048, driver needs 4608"),
@@ -389,26 +413,48 @@ def test_contract_mismatch(native_path, legacy_path, peer):
     print(f"PASS {len(cases)} protocol-mismatch reports reach both APIs")
 
 
+def test_wire_revisions_three_and_four(native_path, legacy_path, peer):
+    """The driver speaks revisions 3 and 4 alike, and ignores what revision 4 adds."""
+    with tempfile.TemporaryDirectory(prefix="opendiag-revisions-") as temporary:
+        directory = Path(temporary)
+        native_path, _ = install_libraries(native_path, legacy_path, directory)
+        api = ctypes.CDLL(str(native_path))
+        for wire, extra in ((3, False), (4, False), (4, True)):
+            class Revision(peer.Peer):
+                def __init__(self, wire=wire, extra=extra):
+                    super().__init__()
+                    self.wire_version = wire
+                    self.extra_fields = extra
+
+            with Server(Revision) as server:
+                configure(directory, server.port)
+                device, channel = ctypes.c_uint32(), ctypes.c_uint32()
+                assert api.PassThruOpen(b"J2534-1:OpenDIAG", ctypes.byref(device)) == 0, wire
+                pins = (ctypes.c_uint32 * 2)(6, 14)
+                assert api.PassThruConnect(device, 5, 0, 500000, Resource(1, 2, pins),
+                                           ctypes.byref(channel)) == 0, wire
+                # The peer echoes a queued message. With extra fields it also sends a batch
+                # beside it, which a driver that never asked for one must not mistake for data.
+                data = (ctypes.c_ubyte * 5)(0, 0, 7, 0xe0, 0x3e)
+                sent = Message(ProtocolID=5, DataLength=5, ExtraDataIndex=5, DataBufferSize=5)
+                sent.DataBuffer = ctypes.cast(data, ctypes.POINTER(ctypes.c_ubyte))
+                queued = ctypes.c_uint32(1)
+                assert api.PassThruQueueMsgs(channel, ctypes.byref(sent), ctypes.byref(queued)) == 0
+                storage = (ctypes.c_ubyte * 64)()
+                received = Message(DataBufferSize=64)
+                received.DataBuffer = ctypes.cast(storage, ctypes.POINTER(ctypes.c_ubyte))
+                count = ctypes.c_uint32(1)
+                assert api.PassThruReadMsgs(channel, ctypes.byref(received),
+                                            ctypes.byref(count), 0) == 0, (wire, extra)
+                assert count.value == 1, (wire, extra, count.value)
+                assert received.DataLength == 5, (wire, extra, received.DataLength)
+                assert bytes(storage[:5]) == bytes(data), (wire, extra)
+                assert api.PassThruClose(device) == 0
+    print("PASS revisions 3 and 4 are both spoken, and a batch in a reply is not mistaken for data")
+
+
 def test_device_side_waits(native_path, legacy_path, peer):
     """A timed read or select is one request the device holds, never a polling loop."""
-    class Packed(ctypes.Structure):
-        _pack_ = 1
-        _layout_ = "ms"
-
-    class Message(Packed):
-        _fields_ = [(name, ctypes.c_uint32) for name in (
-            "ProtocolID", "MsgHandle", "RxStatus", "TxFlags", "Timestamp", "DataLength",
-            "ExtraDataIndex")] + [("DataBuffer", ctypes.POINTER(ctypes.c_ubyte)),
-                                  ("DataBufferSize", ctypes.c_uint32)]
-
-    class Resource(Packed):
-        _fields_ = [("Connector", ctypes.c_uint32), ("NumOfResources", ctypes.c_uint32),
-                    ("ResourceListPtr", ctypes.POINTER(ctypes.c_uint32))]
-
-    class ChannelSet(Packed):
-        _fields_ = [("ChannelCount", ctypes.c_uint32), ("ChannelThreshold", ctypes.c_uint32),
-                    ("ChannelList", ctypes.POINTER(ctypes.c_uint32))]
-
     waits = []
 
     class RecordingPeer(peer.Peer):
@@ -794,6 +840,7 @@ def main():
     test_ownership(args.native, args.legacy, peer)
     test_config_override(args.native, args.legacy, peer)
     test_contract_mismatch(args.native, args.legacy, peer)
+    test_wire_revisions_three_and_four(args.native, args.legacy, peer)
     test_device_side_waits(args.native, args.legacy, peer)
     test_fragment_size(args.native, args.legacy, peer)
     test_export_refusals(args.native, args.legacy, peer)

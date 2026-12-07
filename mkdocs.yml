@@ -11,6 +11,7 @@ site_dir: build/github-site
 nav:
   - Home: index.md
   - User manual: manual.md
+  - J2534 interface: j2534.md
   - ELM327 commands: at_commands.md
   - Firmware update: update/index.html
 

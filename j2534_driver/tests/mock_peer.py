@@ -55,6 +55,12 @@ class Peer:
         self.connection = None
         self.sequence = None
         self.wakes = 0
+        # The wire revision reported in Capabilities. Revision 4 adds batched reads and the ring
+        # size granted on Connect, neither of which the driver asks for.
+        self.wire_version = 4
+        # Answer reads, and connects, as a revision 4 device could: with the extra fields a driver
+        # that never asked for them must ignore.
+        self.extra_fields = False
 
     def hold(self, milliseconds):
         """Wait out a held request's timeout, unless the driver wakes it first."""
@@ -83,7 +89,7 @@ class Peer:
         if name == "capabilities":
             # 260 is the firmware's BUS_INIT_MSG_MAX, the largest fast-init request it takes.
             response.capabilities.CopyFrom(pb.Capabilities(
-                wire_version=3, api_version=0x500, fragment_bytes=self.fragment_bytes,
+                wire_version=self.wire_version, api_version=0x500, fragment_bytes=self.fragment_bytes,
                 rpc_bytes=4608, fast_init_max_data=260))
         elif name == "open":
             self.queue.clear()
@@ -102,6 +108,8 @@ class Peer:
                     return response
             self.identifier += 1
             response.id = self.identifier
+            if self.extra_fields:
+                response.rx_queue_bytes = 65536
         elif name == "queue":
             message = request.queue.message
             if message.handle == 0xf001:
@@ -119,6 +127,13 @@ class Peer:
             if self.queue:
                 response.message.CopyFrom(self.queue.popleft())
                 response.count = 1
+                if self.extra_fields:
+                    for number in (1, 2):
+                        frame = response.batch.add()
+                        frame.rx_status = number
+                        frame.timestamp_us = 1000 * number
+                        frame.data = bytes([0, 0, 7, 0xe8, number])
+                        frame.indication = bool(number % 2)
             else:
                 self.hold(request.read.timeout_ms)
                 response.status = 16

@@ -89,7 +89,10 @@ and `protocol/j2534_pb2.py` are generated and committed — regenerate with `pro
 generates its own copy under its build dir. Generated `*.pb.*` files are excluded from clang-format.
 
 Changing the wire format or RPC semantics means bumping `J2534_PROTOCOL_REVISION` in `main/j2534.h`;
-the driver accepts only an exact match.
+the driver accepts only the revisions it lists (`ACCEPTED_WIRE` in `j2534_driver/driver/api.cpp`, today
+3 and 4), so widening it is a deliberate change to that set. A revision N+1 device must still answer a
+request that does not use its new fields exactly as revision N did. The J2534 interface is documented in
+`docs/j2534.md`.
 
 ## Firmware architecture
 
@@ -105,8 +108,8 @@ Layering, top to bottom (`app_main` in `main/main.c` wires it up):
    reverts to its default grammar and releases every claim, so the next client never inherits
    state. It runs on its own task, the only thread allowed inside the link's drivers.
 4. **Front-ends (`vif_frontend_t`)** — the grammar spoken on the link: `elm327` (`elm327_at.c`,
-   the default), `slcan` (`slcan.c`), `j2534` (`j2534.c` + `j2534_scheduler.c` + `j2534_wire.c`
-   framing with magic `J253` and CRC). Each registers itself; `vif_link_set_frontend()` swaps them
+   the default), `slcan` (`slcan.c`), `j2534` (`j2534.c` + `j2534_scheduler.c` + `j2534_rx.c`, the per-channel receive ring, +
+   `j2534_wire.c` framing with magic `J253` and CRC; see `docs/j2534.md`). Each registers itself; `vif_link_set_frontend()` swaps them
    in the link task and releases all claims. ELM327 enters the others via `AT VIFPASSTHRU` /
    `AT VIFSLCAN`; the control plane (`vif_ctrl.c`: `ID`, `MODE`, `MODE=<name>`, `BUS`, `RESET`) is
    out-of-band only — shell `mode` command on USB, control characteristic on BLE — never inside

@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
+#include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "bus.h"
 #include "fake_board.h"
@@ -14,11 +17,13 @@
 #include "j2534.pb.h"
 #include "pb_decode.h"
 #include "pb_encode.h"
+#include "rx_config.h"
 #include "td_test.h"
 
 static opendiag_Request req;
 static opendiag_Response res;
 static uint8_t encoded[J2534_RPC_MAX], reply[J2534_RPC_MAX];
+static size_t reply_len; /* the last call() answer, in bytes */
 static uint32_t dev;
 static uint32_t wire_call(void);
 
@@ -31,6 +36,7 @@ static uint32_t call(void) {
     TEST_ASSERT_TRUE(pb_encode(&output, opendiag_Request_fields, &req));
     size_t len = j2534_core_request(req.which_command - 1, encoded,
                                     output.bytes_written, reply);
+    reply_len = len;
     pb_istream_t input = pb_istream_from_buffer(reply, len);
     memset(&res, 0, sizeof(res));
     TEST_ASSERT_TRUE(pb_decode(&input, opendiag_Response_fields, &res));
@@ -100,6 +106,7 @@ void td_setup(void) {
         initialized = true;
     }
     j2534_core_stop();
+    idf_stub_heap_reset();
     TEST_ASSERT_EQUAL_INT(ESP_OK, vif_init());
     fake_bus_tx_hold(false);
     fake_bus_tx_hold_completion(false);
@@ -123,11 +130,20 @@ void td_teardown(void) {
     vif_pin_release_all(VIF_OWNER_LINK);
     vif_pin_release_all(VIF_OWNER_SHELL);
     TEST_ASSERT_EQUAL_INT(0, idf_stub_lock_balance());
+    /* Every receive ring the test opened has been given back. */
+    TEST_ASSERT_EQUAL_INT(0, idf_stub_heap_live);
 }
 TEST(capabilities_are_explicit_about_limits) {
     command(opendiag_Request_capabilities_tag);
     TEST_ASSERT_EQUAL_INT(0, call());
     TEST_ASSERT_TRUE(res.has_capabilities);
+    TEST_ASSERT_EQUAL_INT(4, res.capabilities.wire_version);
+    TEST_ASSERT_EQUAL_INT(J2534_READ_BATCH_MAX,
+                          res.capabilities.read_batch_max);
+    TEST_ASSERT_EQUAL_INT(J2534_RX_CAN_RING_BYTES,
+                          res.capabilities.rx_queue_bytes);
+    TEST_ASSERT_EQUAL_INT(J2534_RX_RING_FLOOR_BYTES,
+                          res.capabilities.rx_queue_min_bytes);
     TEST_ASSERT_FALSE(res.capabilities.full_j2534_compliance);
     TEST_ASSERT_EQUAL_INT(2, res.capabilities.logical_channels);
     TEST_ASSERT_EQUAL_INT(6, res.capabilities.protocols_count);
@@ -752,7 +768,8 @@ TEST(receive_overflow_is_reported_after_preserving_queued_messages) {
     uint32_t ch = connect_can(0);
     filter(ch, 1, 0, 0);
     const uint8_t data[8] = {0};
-    for (unsigned i = 0; i < 220; i++) {
+    /* More frames than the CAN ring holds, 40 bytes each at the most. */
+    for (unsigned i = 0; i < J2534_RX_CAN_RING_BYTES / 40 + 20; i++) {
         fake_can_stage_stale(0x100, 8, data);
         j2534_core_poll();
     }
@@ -1913,4 +1930,473 @@ TEST(the_wire_answers_a_held_read_from_poll_and_drops_it_for_a_new_request) {
     fake_can_stage_stale(0x7e8, 8, single_frame);
     j2534_frontend.poll();
     TEST_ASSERT_EQUAL_INT(0, fake_port_len(0));
+}
+
+/* ------------------------------------------------------------------ *
+ * Receive rings, batched reads and the rev 4 wire
+ * ------------------------------------------------------------------ */
+
+/* Stages @p count frames, ids first_id upward, a millisecond apart, and polls
+ * them in, 32 at a time as the live queue of the fake bus allows. */
+static void receive_frames(uint32_t first_id, unsigned count) {
+    for (unsigned i = 0; i < count; i++) {
+        uint8_t data[8] = {(uint8_t)i, (uint8_t)(i >> 8), 3, 4, 5, 6, 7, 8};
+
+        fake_clock_advance_ms(1);
+        fake_can_stage_stale(first_id + i, 8, data);
+        if (i % 32 == 31)
+            j2534_core_poll();
+    }
+    j2534_core_poll();
+}
+static uint32_t read_up_to(uint32_t ch, uint32_t max) {
+    command(opendiag_Request_read_tag);
+    req.command.read.id = ch;
+    req.command.read.max_messages = max;
+    return call();
+}
+static uint32_t be32_of(const uint8_t *p) {
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 |
+           p[3];
+}
+static uint32_t frame_id(const opendiag_RxFrame *f) {
+    return be32_of(f->data.bytes);
+}
+static size_t put_varint(uint8_t *p, uint32_t v) {
+    size_t n = 0;
+
+    while (v >= 0x80) {
+        p[n++] = (uint8_t)(v | 0x80);
+        v >>= 7;
+    }
+    p[n++] = (uint8_t)v;
+    return n;
+}
+static void connect_vpw(void) {
+    command(opendiag_Request_connect_tag);
+    req.command.connect = (opendiag_Connect){.device = dev,
+                                             .protocol = J2534_VPW,
+                                             .baudrate = 10400,
+                                             .connector = 1,
+                                             .pins_count = 1,
+                                             .pins = {2}};
+    TEST_ASSERT_EQUAL_INT(0, call());
+}
+static uint32_t try_connect_can(void) {
+    command(opendiag_Request_connect_tag);
+    req.command.connect = (opendiag_Connect){.device = dev,
+                                             .protocol = J2534_CAN,
+                                             .baudrate = 500000,
+                                             .connector = 1,
+                                             .pins_count = 2,
+                                             .pins = {6, 14}};
+    return call();
+}
+static void clear_rx(uint32_t ch) {
+    command(opendiag_Request_ioctl_tag);
+    req.command.ioctl.target = ch;
+    req.command.ioctl.id = BUS_IOCTL_CLEAR_RX_QUEUE;
+    TEST_ASSERT_EQUAL_INT(0, call());
+}
+
+TEST(connect_reports_the_receive_ring_granted_to_each_channel_kind) {
+    uint32_t can = connect_can(0);
+    TEST_ASSERT_EQUAL_INT(J2534_RX_CAN_RING_BYTES, res.rx_queue_bytes);
+    logical(can, false);
+    TEST_ASSERT_EQUAL_INT(J2534_RX_RING_FLOOR_BYTES, res.rx_queue_bytes);
+    connect_vpw();
+    TEST_ASSERT_EQUAL_INT(J2534_RX_RING_FLOOR_BYTES, res.rx_queue_bytes);
+}
+
+TEST(a_short_heap_gives_a_can_channel_a_smaller_ring_and_says_so) {
+    idf_stub_heap_limit = J2534_RX_CAN_RING_BYTES / 4;
+    connect_can(0);
+    TEST_ASSERT_EQUAL_INT(J2534_RX_CAN_RING_BYTES / 4, res.rx_queue_bytes);
+    TEST_ASSERT_TRUE(res.rx_queue_bytes >= J2534_RX_RING_FLOOR_BYTES);
+}
+
+TEST(
+    a_logical_channel_the_heap_cannot_hold_is_refused_and_leaves_the_physical_one) {
+    uint32_t can = connect_can(0);
+    int held = idf_stub_heap_live;
+    idf_stub_heap_limit = J2534_RX_RING_FLOOR_BYTES - 1;
+    command(opendiag_Request_logical_connect_tag);
+    opendiag_LogicalConnect *c = &req.command.logical_connect;
+    c->physical = can;
+    c->protocol = J2534_ISOTP;
+    c->local_flags = 0;
+    c->remote_flags = J2534_PAD;
+    c->local_address.size = c->remote_address.size = 4;
+    memcpy(c->local_address.bytes, "\0\0\x07\xe8\xf1", 5);
+    memcpy(c->remote_address.bytes, "\0\0\x07\xe0\x10", 5);
+    TEST_ASSERT_EQUAL_INT(J2534_LIMIT, call());
+    /* Only the physical channel's ring is held; the refused one took nothing.
+     */
+    TEST_ASSERT_EQUAL_INT(held, idf_stub_heap_live);
+    idf_stub_heap_limit = (size_t)-1;
+    TEST_ASSERT_EQUAL_INT(0, call());
+}
+
+TEST(a_heap_that_cannot_give_the_floor_refuses_the_connect_and_claims_nothing) {
+    idf_stub_heap_limit = J2534_RX_RING_FLOOR_BYTES - 1;
+    TEST_ASSERT_EQUAL_INT(J2534_LIMIT, try_connect_can());
+    TEST_ASSERT_FALSE(fake_can_is_up());
+    TEST_ASSERT_EQUAL_INT(0, idf_stub_heap_live);
+    /* The bus was never claimed, so a Connect with memory again goes through.
+     */
+    idf_stub_heap_limit = (size_t)-1;
+    TEST_ASSERT_EQUAL_INT(0, try_connect_can());
+    TEST_ASSERT_TRUE(fake_can_is_up());
+}
+
+TEST(disconnecting_a_channel_gives_its_ring_back) {
+    uint32_t ch = connect_can(0);
+    TEST_ASSERT_TRUE(idf_stub_heap_live >= 1);
+    command(opendiag_Request_disconnect_tag);
+    req.command.disconnect.id = ch;
+    TEST_ASSERT_EQUAL_INT(0, call());
+    TEST_ASSERT_EQUAL_INT(0, idf_stub_heap_live);
+}
+
+TEST(a_failed_bus_open_gives_the_ring_back) {
+    fake_can_fail_setup(true);
+    TEST_ASSERT_TRUE(try_connect_can() != 0);
+    TEST_ASSERT_EQUAL_INT(0, idf_stub_heap_live);
+}
+
+TEST(the_rings_of_two_channels_are_separate_and_a_flood_marks_only_one) {
+    uint32_t can = connect_can(0);
+    filter(can, 1, 0, 0);
+    uint32_t iso = logical(can, false);
+    /* A VPW channel alongside, never fed. */
+    connect_vpw();
+    uint32_t vpw = res.id;
+
+    receive_frames(0x100, J2534_RX_CAN_RING_BYTES / 40 + 20);
+    /* The CAN ring overflowed; the others have no frames and no overflow. */
+    TEST_ASSERT_EQUAL_INT(J2534_EMPTY, read_message(iso));
+    TEST_ASSERT_EQUAL_INT(J2534_EMPTY, read_message(vpw));
+    TEST_ASSERT_EQUAL_INT(0, read_message(can));
+    TEST_ASSERT_EQUAL_INT(0x100, be32_of(res.message.data.bytes));
+}
+
+TEST(a_read_without_max_messages_is_answered_exactly_as_revision_3_did) {
+    uint32_t ch = connect_can(0);
+    filter(ch, 1, 0, 0);
+    const uint8_t data[8] = {3, 0x41, 0x0c, 0x55, 0, 0, 0, 0};
+    fake_clock_advance_ms(5);
+    fake_can_stage_stale(0x7e8, 8, data);
+    j2534_core_poll();
+    TEST_ASSERT_EQUAL_INT(0, read_message(ch));
+    uint32_t stamp = res.message.timestamp_us;
+    TEST_ASSERT_TRUE(stamp != 0);
+
+    /* The bytes a revision 3 device sent for this frame, built by hand:
+     * count = 1, then the message: protocol, timestamp, extra_data_index and
+     * data (the identifier, then the payload). */
+    uint8_t golden[64], body[48];
+    size_t body_len = 0, n = 0;
+    body[body_len++] = 0x08;
+    body[body_len++] = 0x05;
+    body[body_len++] = 0x28;
+    body_len += put_varint(body + body_len, stamp);
+    body[body_len++] = 0x30;
+    body[body_len++] = 12;
+    body[body_len++] = 0x3a;
+    body[body_len++] = 12;
+    const uint8_t id_and_data[12] = {0,    0,    7, 0xe8, 3, 0x41,
+                                     0x0c, 0x55, 0, 0,    0, 0};
+    memcpy(body + body_len, id_and_data, 12);
+    body_len += 12;
+    golden[n++] = 0x18;
+    golden[n++] = 1;
+    golden[n++] = 0x22;
+    golden[n++] = (uint8_t)body_len;
+    memcpy(golden + n, body, body_len);
+    n += body_len;
+
+    /* The same frame again, asked for three ways that all mean "one message".
+     */
+    for (unsigned variant = 0; variant < 3; variant++) {
+        fake_clock_reset();
+        fake_clock_advance_ms(5);
+        fake_can_stage_stale(0x7e8, 8, data);
+        j2534_core_poll();
+        command(opendiag_Request_read_tag);
+        req.command.read.id = ch;
+        if (variant == 1)
+            req.command.read.max_messages = 0;
+        if (variant == 2)
+            req.command.read.max_messages = 1;
+        TEST_ASSERT_EQUAL_INT(0, call());
+        TEST_ASSERT_EQUAL_INT(n, reply_len);
+        TEST_ASSERT_EQUAL_INT(0, memcmp(golden, reply, n));
+        TEST_ASSERT_EQUAL_INT(0, res.batch_count);
+    }
+}
+
+TEST(a_batched_read_returns_the_frames_already_received_in_order) {
+    uint32_t ch = connect_can(0);
+    filter(ch, 1, 0, 0);
+    receive_frames(0x100, 5);
+
+    TEST_ASSERT_EQUAL_INT(0, read_up_to(ch, 3));
+    TEST_ASSERT_FALSE(res.has_message);
+    TEST_ASSERT_EQUAL_INT(3, res.batch_count);
+    TEST_ASSERT_EQUAL_INT(3, res.count);
+    for (unsigned i = 0; i < 3; i++) {
+        TEST_ASSERT_EQUAL_INT(0x100 + i, frame_id(&res.batch[i]));
+        TEST_ASSERT_EQUAL_INT(12, res.batch[i].data.size);
+        TEST_ASSERT_EQUAL_INT(i, res.batch[i].data.bytes[4]);
+        TEST_ASSERT_FALSE(res.batch[i].indication);
+        TEST_ASSERT_EQUAL_INT(0, res.batch[i].rx_status);
+        TEST_ASSERT_TRUE(res.batch[i].timestamp_us != 0);
+    }
+    /* Fewer queued than asked for: what is there, no waiting to fill. */
+    TEST_ASSERT_EQUAL_INT(0, read_up_to(ch, 32));
+    TEST_ASSERT_EQUAL_INT(2, res.batch_count);
+    TEST_ASSERT_EQUAL_INT(0x103, frame_id(&res.batch[0]));
+    TEST_ASSERT_EQUAL_INT(0x104, frame_id(&res.batch[1]));
+    TEST_ASSERT_EQUAL_INT(J2534_EMPTY, read_up_to(ch, 32));
+}
+
+TEST(a_batch_is_capped_at_the_device_limit) {
+    uint32_t ch = connect_can(0);
+    filter(ch, 1, 0, 0);
+    receive_frames(0x100, J2534_READ_BATCH_MAX + 10);
+
+    TEST_ASSERT_EQUAL_INT(0, read_up_to(ch, 1000));
+    TEST_ASSERT_EQUAL_INT(J2534_READ_BATCH_MAX, res.batch_count);
+    TEST_ASSERT_EQUAL_INT(0x100, frame_id(&res.batch[0]));
+    TEST_ASSERT_EQUAL_INT(0, read_up_to(ch, 1000));
+    TEST_ASSERT_EQUAL_INT(10, res.batch_count);
+    TEST_ASSERT_EQUAL_INT(0x100 + J2534_READ_BATCH_MAX,
+                          frame_id(&res.batch[0]));
+}
+
+TEST(a_batch_of_the_longest_frames_fits_one_wire_fragment) {
+    uint32_t ch = connect_can(J2534_29BIT | J2534_CAN_BOTH);
+    command(opendiag_Request_start_filter_tag);
+    req.command.start_filter =
+        (opendiag_Filter){.channel = ch, .type = 1, .flags = J2534_29BIT};
+    req.command.start_filter.mask.size = req.command.start_filter.pattern.size =
+        4;
+    TEST_ASSERT_EQUAL_INT(0, call());
+    /* Large timestamps, the longest identifiers and full payloads. */
+    fake_clock_advance_ms(4000000);
+    const uint8_t data[8] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    for (unsigned i = 0; i < J2534_READ_BATCH_MAX; i++)
+        fake_can_stage_stale(0x80000000u | (0x1fffff00u + i), 8, data);
+    j2534_core_poll();
+    TEST_ASSERT_EQUAL_INT(0, read_up_to(ch, J2534_READ_BATCH_MAX));
+    TEST_ASSERT_EQUAL_INT(J2534_READ_BATCH_MAX, res.batch_count);
+    TEST_ASSERT_EQUAL_INT(J2534_29BIT, res.batch[0].rx_status & J2534_29BIT);
+    TEST_ASSERT_TRUE(reply_len <= J2534_FRAGMENT_MAX);
+    /* The arithmetic the firmware asserts at build time: 27 bytes a frame. */
+    TEST_ASSERT_TRUE(reply_len <= J2534_READ_BATCH_MAX * 27u + 32u);
+}
+
+TEST(the_overflow_mark_rides_on_the_frame_stored_after_the_loss) {
+    uint32_t ch = connect_can(0);
+    filter(ch, 1, 0, 0);
+    receive_frames(0x100, 2);
+    fake_can_stage_overflow();
+    receive_frames(0x200, 3);
+
+    TEST_ASSERT_EQUAL_INT(0, read_up_to(ch, 10));
+    TEST_ASSERT_EQUAL_INT(5, res.batch_count);
+    for (unsigned i = 0; i < 5; i++)
+        TEST_ASSERT_EQUAL_INT(i == 2 ? J2534_RX_OVERFLOW : 0,
+                              res.batch[i].rx_status & J2534_RX_OVERFLOW);
+}
+
+TEST(a_ring_that_overflowed_reports_overflow_once_when_it_is_empty) {
+    uint32_t ch = connect_can(0);
+    filter(ch, 1, 0, 0);
+    receive_frames(0x100, J2534_RX_CAN_RING_BYTES / 40 + 20);
+    /* Read everything that was stored; the frames dropped after it left the
+     * ring full of older ones and the mark is still set. */
+    unsigned stored = 0;
+    while (read_up_to(ch, 32) == 0)
+        stored += res.batch_count;
+    TEST_ASSERT_TRUE(stored >= J2534_RX_CAN_RING_BYTES / 40);
+    /* The Read that found the ring empty answered the loss once: OVERFLOW, then
+     * EMPTY. */
+    TEST_ASSERT_EQUAL_INT(J2534_OVERFLOW, res.status);
+    TEST_ASSERT_EQUAL_INT(J2534_EMPTY, read_up_to(ch, 32));
+}
+
+TEST(overflow_on_an_empty_ring_is_reported_once_to_a_batched_read) {
+    uint32_t ch = connect_can(0);
+    filter(ch, 1, 0, 0);
+    /* A frame that no filter passes, flagged as following a loss, marks the
+     * ring and stores nothing. */
+    const uint8_t data[8] = {0};
+    fake_can_stage_stale_status(0x100, 8, data, BUS_RX_BUFFER_OVERFLOW);
+    clear_rx(ch);
+    fake_can_stage_stale_status(0x100, 0, data, BUS_RX_BUFFER_OVERFLOW);
+    j2534_core_poll();
+    TEST_ASSERT_EQUAL_INT(J2534_OVERFLOW, read_up_to(ch, 8));
+    TEST_ASSERT_EQUAL_INT(J2534_EMPTY, read_up_to(ch, 8));
+}
+
+TEST(a_channel_that_cannot_batch_is_answered_with_the_single_message_form) {
+    connect_vpw();
+    uint32_t vpw = res.id;
+    filter(vpw, 1, 0, 0);
+    const uint8_t data[] = {0x48, 0x6b, 0x10, 0x41, 0x00, 0x00};
+    fake_bus_stage_stale(FAKE_BUS_J1850_VPW, data, sizeof(data));
+    j2534_core_poll();
+    TEST_ASSERT_EQUAL_INT(0, read_up_to(vpw, 8));
+    TEST_ASSERT_TRUE(res.has_message);
+    TEST_ASSERT_EQUAL_INT(0, res.batch_count);
+    TEST_ASSERT_EQUAL_INT(1, res.count);
+}
+
+TEST(a_logical_channel_is_never_batched) {
+    uint32_t iso = logical(connect_can(0), false);
+    TEST_ASSERT_EQUAL_INT(J2534_EMPTY, read_up_to(iso, 8));
+    TEST_ASSERT_EQUAL_INT(0, res.batch_count);
+}
+
+TEST(a_transmit_confirmation_ends_a_batch_and_comes_back_as_a_single_message) {
+    uint32_t ch = connect_can(0);
+    filter(ch, 1, 0, 0);
+    receive_frames(0x100, 2);
+    const uint8_t request[] = {0, 0, 0x07, 0xdf, 2, 1, 0, 0};
+    queue(ch, J2534_CAN, 0, request, sizeof(request));
+    TEST_ASSERT_EQUAL_INT(0, call());
+    j2534_core_poll();
+    receive_frames(0x300, 2);
+
+    /* Two frames, then the confirmation that carries a handle: the batch
+     * stops short of it, and it comes back whole in the single form. */
+    TEST_ASSERT_EQUAL_INT(0, read_up_to(ch, 32));
+    TEST_ASSERT_TRUE(res.batch_count >= 2);
+    TEST_ASSERT_EQUAL_INT(0x100, frame_id(&res.batch[0]));
+    bool saw_single = false;
+    for (unsigned guard = 0; guard < 10 && !saw_single; guard++) {
+        TEST_ASSERT_EQUAL_INT(0, read_up_to(ch, 32));
+        saw_single = res.has_message && !res.batch_count;
+    }
+    TEST_ASSERT_TRUE(saw_single);
+    TEST_ASSERT_EQUAL_INT(42, res.message.handle);
+}
+
+TEST(a_start_indication_with_no_data_travels_in_a_batch) {
+    uint32_t ch = connect_can(0);
+    filter(ch, 1, 0, 0);
+    const uint8_t data[8] = {0};
+    fake_can_stage_stale_status(0x100, 0, data, BUS_RX_START_OF_MSG);
+    receive_frames(0x101, 1);
+    TEST_ASSERT_EQUAL_INT(0, read_up_to(ch, 8));
+    TEST_ASSERT_EQUAL_INT(2, res.batch_count);
+    TEST_ASSERT_EQUAL_INT(J2534_START, res.batch[0].rx_status & J2534_START);
+    TEST_ASSERT_EQUAL_INT(0, res.batch[0].data.size);
+    TEST_ASSERT_FALSE(res.batch[0].indication);
+}
+
+TEST(a_held_batched_read_waits_for_one_frame_and_never_for_the_batch_to_fill) {
+    uint32_t ch = connect_can(0);
+    filter(ch, 1, 0, 0);
+    command(opendiag_Request_read_tag);
+    req.command.read =
+        (opendiag_Read){.id = ch, .timeout_ms = 100, .max_messages = 8};
+    TEST_ASSERT_TRUE(request_is_held());
+    TEST_ASSERT_FALSE(poll_held());
+    receive_frames(0x100, 1);
+    /* One frame is queued, so the wait is over with that one frame. */
+    TEST_ASSERT_TRUE(poll_held());
+    TEST_ASSERT_EQUAL_INT(0, res.status);
+    TEST_ASSERT_EQUAL_INT(1, res.batch_count);
+}
+
+TEST(a_held_batched_read_times_out_empty_like_any_other_read) {
+    uint32_t ch = connect_can(0);
+    filter(ch, 1, 0, 0);
+    command(opendiag_Request_read_tag);
+    req.command.read =
+        (opendiag_Read){.id = ch, .timeout_ms = 20, .max_messages = 8};
+    TEST_ASSERT_TRUE(request_is_held());
+    fake_clock_advance_ms(25);
+    TEST_ASSERT_TRUE(poll_held());
+    TEST_ASSERT_EQUAL_INT(J2534_EMPTY, res.status);
+}
+
+TEST(the_ring_holds_1500_frames_and_a_batched_read_returns_them_all_intact) {
+    uint32_t ch = connect_can(0);
+    filter(ch, 1, 0, 0);
+    receive_frames(0x100, 1500);
+
+    unsigned seen = 0;
+    while (read_up_to(ch, 32) == 0) {
+        for (unsigned i = 0; i < res.batch_count; i++, seen++) {
+            TEST_ASSERT_EQUAL_INT(0x100 + seen, frame_id(&res.batch[i]));
+            TEST_ASSERT_EQUAL_INT((uint8_t)seen, res.batch[i].data.bytes[4]);
+            TEST_ASSERT_EQUAL_INT(0,
+                                  res.batch[i].rx_status & J2534_RX_OVERFLOW);
+        }
+    }
+    TEST_ASSERT_EQUAL_INT(1500, seen);
+    TEST_ASSERT_EQUAL_INT(J2534_EMPTY, res.status);
+}
+
+TEST(clearing_the_receive_queue_empties_the_ring_for_a_batched_read) {
+    uint32_t ch = connect_can(0);
+    filter(ch, 1, 0, 0);
+    receive_frames(0x100, 5);
+    clear_rx(ch);
+    TEST_ASSERT_EQUAL_INT(J2534_EMPTY, read_up_to(ch, 8));
+}
+
+TEST(a_batched_read_answers_over_the_wire_whatever_the_fragment_size) {
+    uint32_t ch = connect_can(0);
+    filter(ch, 1, 0, 0);
+    receive_frames(0x100, J2534_READ_BATCH_MAX);
+    command(opendiag_Request_read_tag);
+    req.command.read.id = ch;
+    req.command.read.max_messages = J2534_READ_BATCH_MAX;
+    TEST_ASSERT_EQUAL_INT(0, wire_call());
+    TEST_ASSERT_EQUAL_INT(J2534_READ_BATCH_MAX, res.batch_count);
+    TEST_ASSERT_EQUAL_INT(0x100, frame_id(&res.batch[0]));
+    TEST_ASSERT_EQUAL_INT(0x100 + J2534_READ_BATCH_MAX - 1,
+                          frame_id(&res.batch[J2534_READ_BATCH_MAX - 1]));
+}
+
+static const char *printed_rx_stat(void) {
+    static char text[2048];
+    FILE *capture = tmpfile();
+
+    TEST_ASSERT_NOT_NULL(capture);
+    fflush(stdout);
+    int saved = dup(STDOUT_FILENO);
+    TEST_ASSERT_TRUE(saved >= 0);
+    TEST_ASSERT_TRUE(dup2(fileno(capture), STDOUT_FILENO) >= 0);
+    j2534_print_rx_stat();
+    fflush(stdout);
+    int restored = dup2(saved, STDOUT_FILENO);
+    close(saved);
+    rewind(capture);
+    size_t length = fread(text, 1, sizeof(text) - 1, capture);
+    text[length] = 0;
+    fclose(capture);
+    TEST_ASSERT_TRUE(restored >= 0);
+    return text;
+}
+
+TEST(rxstat_reports_each_channels_granted_ring_and_counters) {
+    TEST_ASSERT_NOT_NULL(strstr(printed_rx_stat(), "no J2534 channel open"));
+    uint32_t ch = connect_can(0);
+    filter(ch, 1, 0, 0);
+    logical(ch, false);
+    receive_frames(0x100, 10);
+    const char *text = printed_rx_stat();
+    char want[96];
+    snprintf(want, sizeof(want), "ring: %u bytes granted",
+             (unsigned)J2534_RX_CAN_RING_BYTES);
+    TEST_ASSERT_NOT_NULL(strstr(text, "physical"));
+    TEST_ASSERT_NOT_NULL(strstr(text, "logical"));
+    TEST_ASSERT_NOT_NULL(strstr(text, want));
+    TEST_ASSERT_NOT_NULL(strstr(text, "high water: 400 bytes, 10 messages"));
+    TEST_ASSERT_NOT_NULL(strstr(text, "stored: 10, dropped (ring full): 0"));
 }

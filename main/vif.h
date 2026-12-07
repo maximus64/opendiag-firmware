@@ -444,3 +444,16 @@ void vif_recover_all(void);
 
 /** @brief Print the owners, their claims and the live buses to the console. */
 void vif_print_debug_info(void);
+
+/** How long the link task has taken, since the last reset. */
+typedef struct {
+    /** The longest single poll() of the front-end, in microseconds. */
+    uint32_t poll_max_us;
+    /** The longest the task took to come back to poll() after one that found
+     *  work, in microseconds: how far behind a drain can fall. */
+    uint32_t gap_max_us;
+} vif_link_timing_t;
+
+/** Read, and with @p reset clear, the link task's timing. Read-only apart from
+ * the reset. */
+vif_link_timing_t vif_link_timing(bool reset);

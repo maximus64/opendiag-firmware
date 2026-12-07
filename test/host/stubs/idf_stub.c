@@ -475,3 +475,35 @@ void vRingbufferReturnItem(RingbufHandle_t rb, void *item) {
     rb->count -= rb->lent;
     rb->lent = 0;
 }
+
+/* ------------------------------------------------------------------ *
+ * Capability-aware allocator
+ * ------------------------------------------------------------------ */
+
+size_t idf_stub_heap_limit = (size_t)-1;
+int idf_stub_heap_live;
+uint32_t idf_stub_heap_last_caps;
+
+void *heap_caps_malloc(size_t size, uint32_t caps) {
+    idf_stub_heap_last_caps = caps;
+    if (size > idf_stub_heap_limit)
+        return NULL;
+    void *ptr = malloc(size ? size : 1);
+
+    if (ptr)
+        idf_stub_heap_live++;
+    return ptr;
+}
+
+void heap_caps_free(void *ptr) {
+    if (!ptr)
+        return;
+    idf_stub_heap_live--;
+    free(ptr);
+}
+
+void idf_stub_heap_reset(void) {
+    idf_stub_heap_limit = (size_t)-1;
+    idf_stub_heap_live = 0;
+    idf_stub_heap_last_caps = 0;
+}

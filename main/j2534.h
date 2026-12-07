@@ -113,6 +113,10 @@ uint32_t j2534_core_repeat_start(uint32_t channel,
 uint32_t j2534_core_repeat_query(uint32_t channel, uint32_t id, bool *active);
 uint32_t j2534_core_repeat_stop(uint32_t channel, uint32_t id);
 
+/* Prints each live channel's receive ring: size granted, fill, high-water marks
+ * and dropped messages. Read-only; for the shell. */
+void j2534_print_rx_stat(void);
+
 extern const vif_frontend_t j2534_frontend;
 void j2534_register(void);
 
@@ -125,8 +129,11 @@ bool j2534_core_next_wake(uint32_t *due_us);
 /* Rises whenever poll() acts; see vif_frontend_t.progress. */
 uint32_t j2534_core_progress(void);
 /* RPC contract revision, Capabilities.wire_version. 2: Read and Select wait
- * on the device. 3: a WAKE frame ends that wait early. */
-#define J2534_PROTOCOL_REVISION 3u
+ * on the device. 3: a WAKE frame ends that wait early. 4: a CAN Read may ask
+ * for several frames at once (Read.max_messages, Response.batch), and Connect
+ * reports the receive ring granted. A revision 4 device answers a Read without
+ * max_messages exactly as revision 3 did. */
+#define J2534_PROTOCOL_REVISION 4u
 /* Longest a Read or Select may wait on the device, as J2534 allows. */
 #define J2534_WAIT_MAX_MS 30000u
 /* j2534_core_request() result for a request answered later, from

@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-3.0-only
+menu "OpenDIAG CAN receive buffering"
+
+    config OPENDIAG_CAN_RX_QUEUE_LEN
+        int "Interrupt queue length, in frames"
+        range 16 4096
+        default 256
+        help
+            Frames the CAN receive interrupt can queue before the link task
+            drains them. Each takes 28 bytes of internal RAM (the interrupt
+            writes it, so it cannot live in PSRAM). One controller, so one
+            queue. See docs/j2534.md (Receive buffering).
+
+    config OPENDIAG_J2534_CAN_RX_RING_LOG2
+        int "Preferred J2534 CAN receive ring, as a power of two (bytes)"
+        range 8 24
+        default 16
+        help
+            A J2534 CAN channel asks for a ring of 2^N bytes (16 gives 64 KiB,
+            1638 frames of the longest kind at 40 bytes each) and steps down
+            by halving to the floor below when memory is short. The size
+            granted is reported to the host on Connect.
+
+    config OPENDIAG_J2534_RX_RING_FLOOR_LOG2
+        int "Smallest J2534 receive ring, as a power of two (bytes)"
+        range 8 24
+        default 13
+        help
+            Every channel kind that is not CAN gets exactly this ring, and a
+            CAN channel is never given less. 13 is 8 KiB, the size before the
+            fallback existed. Connect fails only when this cannot be allocated.
+
+    config OPENDIAG_J2534_READ_BATCH_MAX
+        int "Most frames one J2534 Read may return"
+        range 1 64
+        default 32
+        help
+            The cap on Read.max_messages. 32 frames of the longest kind encode
+            to about 870 bytes, inside one wire fragment (1024 bytes). The
+            protobuf array holds 64; raising the cap past that needs the
+            Response.batch max_count in protocol/j2534.options raised, and the
+            nanopb sources regenerated.
+
+endmenu

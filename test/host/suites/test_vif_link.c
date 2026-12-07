@@ -350,3 +350,47 @@ TEST(work_after_an_event_is_not_the_backstops) {
     TEST_ASSERT_EQUAL_INT(0, g.link.backstop_polls);
     TEST_ASSERT_EQUAL_INT(0, g.link.backstop_work);
 }
+
+/* ------------------------------------------------------------------ *
+ * The link task's timing marks (the shell's rxstat reads them)
+ * ------------------------------------------------------------------ */
+
+/* A pass that takes 3 ms and finds work, then ends the loop on the next one. */
+static void slow_poll(void) {
+    if (counted_polls++)
+        longjmp(loop_done, 1);
+    fake_clock_advance_ms(3);
+    work_done++;
+}
+
+TEST(the_link_task_marks_its_longest_poll_and_the_wait_that_followed_work) {
+    static const vif_frontend_t slow = {
+        .name = "slow",
+        .poll = slow_poll,
+        .next_wake = nothing_due,
+        .progress = count_progress,
+    };
+    vif_link_set_frontend(&slow);
+    TEST_ASSERT_TRUE(vif_link_service());
+    idf_stub_notify_reset();
+    counted_polls = 0;
+    vif_link_timing(true);
+    g.link.last_poll_worked = false;
+    if (setjmp(loop_done) == 0)
+        link_task(NULL);
+
+    /* The first poll took 3 ms, found work, and the task then slept to the
+     * backstop before it came round again. */
+    vif_link_timing_t timing = vif_link_timing(false);
+    /* The fake clock also ticks a microsecond on each read, so the marks are
+     * the waits plus a few microseconds. */
+    TEST_ASSERT_TRUE(timing.poll_max_us >= 3000 && timing.poll_max_us < 3100);
+    TEST_ASSERT_TRUE(timing.gap_max_us >= VIF_BACKSTOP_MS * 1000 &&
+                     timing.gap_max_us < VIF_BACKSTOP_MS * 1000 + 100);
+    /* A reset reads out the marks once and zeroes them. */
+    timing = vif_link_timing(true);
+    TEST_ASSERT_TRUE(timing.poll_max_us >= 3000);
+    timing = vif_link_timing(false);
+    TEST_ASSERT_EQUAL_INT(0, timing.poll_max_us);
+    TEST_ASSERT_EQUAL_INT(0, timing.gap_max_us);
+}

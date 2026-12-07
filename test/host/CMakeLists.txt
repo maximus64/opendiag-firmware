@@ -119,6 +119,7 @@ set(SUITES
     test_vif_ctrl
     test_slcan
     test_j2534
+    test_j2534_rx
     test_j2534_scheduler
     test_bus_tx_worker
     test_button
@@ -145,6 +146,7 @@ set(SUITES
 
 set(test_elm327_at_FW      ${ELM327_FW})
 set(test_bus_tx_worker_FW driver_stubs/driver_rtos.c)
+set(test_j2534_rx_FW         ${FW_DIR}/j2534_rx.c)
 set(test_j2534_scheduler_FW ${FW_DIR}/j2534_scheduler.c)
 set(test_isotp_FW          ${FW_DIR}/isotp.c)
 set(test_bus_params_FW    ${FW_DIR}/bus.c)
@@ -195,7 +197,7 @@ if(NOT EXISTS "${NANOPB_DIR}/pb.h")
     message(FATAL_ERROR "Nanopb submodule missing. Run: git submodule update --init --recursive")
 endif()
 include_directories(${NANOPB_DIR})
-set(test_j2534_FW ${test_slcan_FW} ${FW_DIR}/j2534.c
+set(test_j2534_FW ${test_slcan_FW} ${FW_DIR}/j2534.c ${FW_DIR}/j2534_rx.c
     ${FW_DIR}/j2534_scheduler.c
     ${FW_DIR}/j2534_wire.c ${FW_DIR}/j2534.pb.c ${FW_DIR}/isotp.c
     ${NANOPB_DIR}/pb_common.c ${NANOPB_DIR}/pb_encode.c ${NANOPB_DIR}/pb_decode.c)

@@ -7,6 +7,8 @@
 #include "can_frame.h"
 
 void can_print_stat(void);
+/** The interrupt queue's depth, high-water mark and drops. Read-only. */
+void can_print_rx_stat(void);
 esp_err_t can_bus_setup(int baud_rate);
 /** Failure retains resources; retry teardown before setup. */
 esp_err_t can_bus_teardown(void);

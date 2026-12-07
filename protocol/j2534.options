@@ -14,3 +14,5 @@ opendiag.Response.config max_count:32
 opendiag.Response.data max_size:255
 opendiag.Response.channels max_count:5
 opendiag.Response.text max_length:127
+opendiag.RxFrame.data max_size:12
+opendiag.Response.batch max_count:64
