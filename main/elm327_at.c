@@ -415,6 +415,21 @@ static void elm327_send_string(elm327_ctx_t *e, const char *s) {
 }
 
 /**
+ * @brief Back to the default receive filter.
+ *
+ * AT CRA sets the same filter and mask that AT CF and AT CM set (ELM327DSL
+ * v2.3 p. 16: it makes "the necessary adjustments to both the mask and the
+ * filter"), and "to reverse the changes made by the CRA command, simply send
+ * AT CRA or AT AR" (p. 16); p. 49 names AT CRA, AT D and AT WS for starting
+ * over. This is the one place that does it, so no path can leave a filter
+ * behind: one that stayed after AT AR would narrow every later functional
+ * request to the single ECU the last physical request named.
+ */
+static void elm327_clear_can_filter(elm327_settings_t *s) {
+    s->can_filter = false;
+}
+
+/**
  * @brief Put the command grammar back to its power-on defaults.
  *
  * Settings only. Installing this front-end must not disturb the session's
@@ -456,7 +471,7 @@ static void elm327_load_defaults(elm327_ctx_t *e) {
     /* AT SW defaults to $92, "a nominal delay of 3 seconds". */
     e->settings.wakeup_ms = 0x92u * 20u;
     e->settings.wakeup_len = 0;
-    e->settings.can_filter = false;
+    elm327_clear_can_filter(&e->settings);
 }
 
 /**
@@ -1220,6 +1235,8 @@ static void elm327_at_command_handler(elm327_ctx_t *e, const char *cmd) {
     } else if (strcmp(cmd, "AR") == 0) {
         ESP_LOGI(TAG, "Auto receive address");
         e->settings.auto_receive = true;
+        /* The datasheet's other way to cancel AT CRA (p. 16). */
+        elm327_clear_can_filter(&e->settings);
         elm327_send_string(e, "OK\r");
     } else if (strncmp(cmd, "RA", 2) == 0 || strncmp(cmd, "SR", 2) == 0) {
         /* The datasheet says these two are interchangeable, so they are. */
@@ -3051,9 +3068,16 @@ static int at_parse_can_id(const char *arg, bool wildcard, uint32_t *id,
             return -1;
         }
     }
+    /* Three digits hold 12 bits and eight hold 32. ELM327DSL v2.3 says the
+     * extra top bit of AT CF hhh and AT CM hhh is ignored (p. 15 "the most
+     * significant bit is ignored", p. 16 "always ignored") and the extra top
+     * three bits of the eight digit forms (pp. 15 and 16), so a value past the
+     * width is cut and not refused. The AT CRA page (p. 16) does not say it;
+     * CRA follows the same rule because it sets the same filter and mask, and
+     * one parser serves all three. So AT CF FFF is AT CF 7FF, and AT CRA FFF
+     * is AT CRA 7FF by that analogy. */
     if (len == 3) {
-        if (v > CAN_SFF_MASK)
-            return -1;
+        v &= CAN_SFF_MASK;
         m &= CAN_SFF_MASK;
     } else {
         v &= CAN_EFF_MASK;
@@ -3071,7 +3095,7 @@ static bool elm327_at_extra_command(elm327_ctx_t *e, const char *cmd) {
     const char *reply = "OK\r";
     const char *bad = "?\r";
     if (strcmp(cmd, "CRA") == 0) {
-        s->can_filter = false;
+        elm327_clear_can_filter(s);
     } else if (strncmp(cmd, "CRA", 3) == 0) {
         if (at_parse_can_id(&cmd[3], true, &id, &mask)) {
             reply = bad;

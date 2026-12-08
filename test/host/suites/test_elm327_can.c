@@ -1199,7 +1199,36 @@ TEST(cra_accepts_replies_outside_the_obd_range_until_reset) {
     elm_ok("ATCRA\r");
     fake_can_stage_response(0x7C0, 8, body_reply, 5);
     TEST_ASSERT_EQUAL_STRING("NO DATA\r" ELM_PROMPT, elm_ask("2180\r"));
-    TEST_ASSERT_EQUAL_STRING("?\r" ELM_PROMPT, elm_ask("ATCRA8C0\r"));
+    TEST_ASSERT_EQUAL_STRING("?\r" ELM_PROMPT, elm_ask("ATCRA7C\r"));
+}
+
+/** ELM327DSL v2.3 pp. 15 and 16: the top bit of three digits and the top three
+ * bits of eight are ignored, not refused, for CF and CM. The CRA page (p. 16)
+ * is silent on it; CRA follows by analogy, as it sets the same filter and mask.
+ * p. 15: AT CF 00 00 0h hh "is exactly the same as" AT CF hhh. */
+TEST(the_extra_top_bits_of_cra_cf_and_cm_are_ignored) {
+    on_can_11bit();
+    elm_ok("ATSH7B0\r");
+
+    elm_ok("ATCRAFC0\r"); /* the same as ATCRA7C0 */
+    fake_can_stage_response(0x7C0, 8, body_reply, 5);
+    TEST_ASSERT_EQUAL_STRING("7C0 03 61 80 01 00 00 00 00 \r" ELM_PROMPT,
+                             elm_ask("2180\r"));
+
+    elm_ok("ATCRA\r");
+    elm_ok("ATCFFC0\r");
+    elm_ok("ATCMFF0\r"); /* the same as ATCM7F0 */
+    fake_can_stage_response(0x7C5, 8, body_reply, 5);
+    TEST_ASSERT_EQUAL_STRING("7C5 03 61 80 01 00 00 00 00 \r" ELM_PROMPT,
+                             elm_ask("2180\r"));
+
+    /* An 11 bit filter entered as four bytes is the same filter. */
+    elm_ok("ATCRA\r");
+    elm_ok("ATCF000007C0\r");
+    elm_ok("ATCM000007F0\r");
+    fake_can_stage_response(0x7C5, 8, body_reply, 5);
+    TEST_ASSERT_EQUAL_STRING("7C5 03 61 80 01 00 00 00 00 \r" ELM_PROMPT,
+                             elm_ask("2180\r"));
 }
 
 TEST(cf_and_cm_filter_by_id_and_mask) {
@@ -1238,4 +1267,59 @@ TEST(a_filtered_physical_reply_uses_the_request_id_for_flow_control) {
     TEST_ASSERT_EQUAL_INT(2, fake_can_sent_count());
     TEST_ASSERT_EQUAL_HEX32(0x7B0, fake_can_sent(1)->id);
     TEST_ASSERT_EQUAL_HEX32(0x30, fake_can_sent(1)->data[0]);
+}
+
+/* The receive filter: the identifier it names, and the ways to cancel it. */
+
+TEST(cra_keeps_only_the_identifier_it_names) {
+    static const uint8_t other_ecu[8] = {0x06, 0x41, 0x00, 0x80, 0, 0, 0, 0};
+
+    on_can_11bit();
+    elm_ok("ATCRA7E9\r");
+    fake_can_stage_response(0x7E8, 8, supported_pids, 1);
+    fake_can_stage_response(0x7E9, 8, other_ecu, 1);
+
+    TEST_ASSERT_EQUAL_STRING("7E9 06 41 00 80 00 00 00 00 \r" ELM_PROMPT,
+                             elm_ask("0100\r"));
+}
+
+/** Chooses 11 bit CAN again, whatever the echo setting a reset left behind. */
+static void restart_can_11bit(void) {
+    elm_ask("ATE0\r");
+    elm_ok(CAN_11BIT_500K);
+    elm_ok("ATH1\r");
+}
+
+/** A reply from 7E8 is let through again once the filter is cancelled. */
+static void expect_the_filter_is_gone(void) {
+    fake_can_stage_response(0x7E8, 8, supported_pids, 1);
+    TEST_ASSERT_EQUAL_STRING("7E8 06 41 00 BE 3F B8 13 00 \r" ELM_PROMPT,
+                             elm_ask("0100\r"));
+}
+
+TEST(cra_without_an_identifier_and_ar_both_cancel_the_filter) {
+    static const char *const cancels[] = {"ATCRA\r", "ATAR\r"};
+
+    for (size_t i = 0; i < sizeof(cancels) / sizeof(cancels[0]); i++) {
+        restart_can_11bit();
+        elm_ok("ATCRA7E9\r");
+        elm_ok(cancels[i]);
+        expect_the_filter_is_gone();
+    }
+}
+
+/** ELM327DSL v2.3 p. 49 names AT CRA, AT D and "possibly" AT WS for resetting
+ * filters; AT Z is a full reset (the research notes cite p. 52, which was not
+ * read from the PDF). All three put the receive filter back. The protocol is
+ * chosen again afterwards, as a client has to after any of them. */
+TEST(a_reset_returns_the_receive_filter_to_the_default) {
+    static const char *const resets[] = {"ATD\r", "ATZ\r", "ATWS\r"};
+
+    for (size_t i = 0; i < sizeof(resets) / sizeof(resets[0]); i++) {
+        restart_can_11bit();
+        elm_ok("ATCRA7E9\r");
+        elm_ask(resets[i]);
+        restart_can_11bit();
+        expect_the_filter_is_gone();
+    }
 }

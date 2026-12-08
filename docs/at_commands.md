@@ -9,6 +9,16 @@ to, which is worse than being told no.
 RS232 baud rate divisors, for instance, on a device whose links are USB and
 Bluetooth.
 
+## Specification
+
+The reference is the Elm Electronics ELM327 datasheet, version 2.3 ("ELM327DSL",
+98 pages), a copy of which is hosted at
+<https://www.wgsoft.de/download/send/5-elm327-datasheet/8-elm327-v2-3-datasheet>.
+Page numbers quoted in these docs, in code comments and in commit messages are
+the PDF's own printed numbers: "p. 16" is the page marked "16 of 98". Where a
+behaviour below is by analogy or is not stated on the cited page, the entry says
+so.
+
 ### General Commands
 
 | CMD | Description | Supported |
@@ -178,3 +188,9 @@ Bluetooth.
 ### Additional implemented commands
 
 `AT CRA`, `CF` and `CM` replace the default OBD reply ranges with a CAN identifier and mask. For physical requests with a filter, flow control uses the request identifier.
+
+Behaviour as the ELM327DSL v2.3 datasheet describes it:
+
+- `AT CRA` with no argument, `AT AR`, `AT D`, `AT Z` and `AT WS` all cancel the filter (p. 16: "simply send AT CRA or AT AR"; p. 49 names `AT CRA`, `AT D` and "possibly" `AT WS`; `AT Z` is a full reset).
+- A value wider than its digits is cut to the identifier width, not refused: the top bit of three digits and the top three bits of eight (pp. 15 and 16, for `CF` and `CM`). `AT CRA` follows the same rule, but its page (p. 16) does not state it.
+- `X` is a wildcard digit in `AT CRA` only (p. 16: `AT CRA 7EX`).
