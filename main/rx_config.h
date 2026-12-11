@@ -34,13 +34,16 @@
 #define CONFIG_OPENDIAG_CAN_RX_QUEUE_LEN 256
 #endif
 #ifndef CONFIG_OPENDIAG_J2534_CAN_RX_RING_LOG2
-#define CONFIG_OPENDIAG_J2534_CAN_RX_RING_LOG2 16
+#define CONFIG_OPENDIAG_J2534_CAN_RX_RING_LOG2 15
 #endif
 #ifndef CONFIG_OPENDIAG_J2534_RX_RING_FLOOR_LOG2
 #define CONFIG_OPENDIAG_J2534_RX_RING_FLOOR_LOG2 13
 #endif
 #ifndef CONFIG_OPENDIAG_J2534_READ_BATCH_MAX
 #define CONFIG_OPENDIAG_J2534_READ_BATCH_MAX 32
+#endif
+#ifndef CONFIG_OPENDIAG_J2534_RX_HEAP_MARGIN
+#define CONFIG_OPENDIAG_J2534_RX_HEAP_MARGIN 8192
 #endif
 
 /** Frames the interrupt queue holds behind the one in the controller. */
@@ -63,6 +66,13 @@
  */
 #define J2534_RX_RING_FLOOR_BYTES                                              \
     ((size_t)1 << CONFIG_OPENDIAG_J2534_RX_RING_FLOOR_LOG2)
+
+/**
+ * Heap kept free beyond what the logical channels need, for the BLE stack's
+ * runtime allocations and fragmentation. The reserve itself is derived in
+ * `j2534.c`, where the buffer sizes are known.
+ */
+#define J2534_RX_HEAP_MARGIN_BYTES ((size_t)CONFIG_OPENDIAG_J2534_RX_HEAP_MARGIN)
 
 /** Most frames one Read may return. Bounded by the protobuf `Response.batch`.
  */

@@ -19,6 +19,10 @@
 #define CHANNELS (J2534_PHYSICAL_MAX + J2534_LOGICAL_MAX)
 #define MSG_HEADER 28u
 #define TX_BYTES (J2534_DATA_MAX + MSG_HEADER)
+/* What a CAN ring leaves free: every logical channel's buffers (transmit,
+ * ISO-TP assembly, a floor-size ring) so LogicalConnect still succeeds, and the
+ * configured margin for the BLE stack and fragmentation. */
+#define RX_HEAP_RESERVE                                                            (J2534_LOGICAL_MAX *                                                                (TX_BYTES + ISOTP_MAX_PAYLOAD + 5u + J2534_RX_RING_FLOOR_BYTES) +          J2534_RX_HEAP_MARGIN_BYTES)
 
 /* The longest encoding of one RxFrame in Response.batch: rx_status 3 bytes (a
  * 12-bit value), timestamp 6, data 14 (tag, length, 4-byte identifier and 8
@@ -33,8 +37,8 @@ _Static_assert(J2534_READ_BATCH_MAX <=
                "Response.batch (protocol/j2534.options) holds the batch cap");
 _Static_assert(J2534_READ_BATCH_MAX *RX_FRAME_ENCODED_MAX +
                        BATCH_RESPONSE_OVERHEAD <=
-                   J2534_RPC_MAX,
-               "a full batch fits one RPC");
+                   J2534_FRAGMENT_MAX,
+               "a full batch fits one wire fragment");
 
 _Static_assert(J2534_PERIODIC_MAX == J2534_SCHEDULE_SLOTS &&
                    J2534_REPEAT_MAX == J2534_SCHEDULE_SLOTS,
@@ -261,14 +265,15 @@ static channel_t *allocate_channel(bool logical) {
 
 /* Opens the channel's receive ring, sized for its kind. A CAN channel is the
  * one that can take a flood, so it asks for the large ring and takes what the
- * heap can give down to the floor; every other kind takes the floor. Fails only
- * when the floor itself cannot be had. */
+ * heap can give down to the floor, leaving RX_HEAP_RESERVE free; every other
+ * kind takes the floor. Fails only when the floor itself cannot be had. */
 static bool open_rx_ring(channel_t *channel) {
     size_t preferred = channel->protocol == J2534_CAN
                            ? J2534_RX_CAN_RING_BYTES
                            : J2534_RX_RING_FLOOR_BYTES;
 
-    return j2534_rx_open(&channel->rx, preferred, J2534_RX_RING_FLOOR_BYTES);
+    return j2534_rx_open(&channel->rx, preferred, J2534_RX_RING_FLOOR_BYTES,
+                         RX_HEAP_RESERVE);
 }
 
 static void enqueue_rx(channel_t *channel, uint32_t handle, uint32_t status,
@@ -1735,7 +1740,8 @@ static bool batchable(const uint8_t header[MSG_HEADER]) {
 /* A Read that asked for several frames. Returns what is already received, up to
  * @p max, oldest first, and never waits for more: the wait for the first frame
  * is the caller's. The overflow mark rides on the frame that carries it, as in
- * the single form, so the host sees where frames were lost. A head message that
+ * the single form, so the host sees where frames were lost, and that frame ends
+ * the batch (the next Read returns what follows it). A head message that
  * cannot be batched is answered as a single message, and one that is met after
  * some frames ends the batch to be returned by the next Read. */
 static uint32_t read_batch(channel_t *channel, uint32_t max) {
@@ -1761,6 +1767,12 @@ static uint32_t read_batch(channel_t *channel, uint32_t max) {
         j2534_rx_peek(&channel->rx, MSG_HEADER, frame->data.bytes, len);
         j2534_rx_consume(&channel->rx, MSG_HEADER + len);
         count++;
+        /* J2534-1 05.00 7.3.10 (p. 63): a message returned with BUFFER_OVERFLOW
+         * set is an error, and the call returns at once. The host stops
+         * collecting at this frame, so ending the batch here leaves the frames
+         * after it in the ring for the next Read. */
+        if (frame->rx_status & J2534_RX_OVERFLOW)
+            break;
     }
     if (!count)
         return read_message(channel);

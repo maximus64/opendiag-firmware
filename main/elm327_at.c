@@ -3127,8 +3127,7 @@ static bool elm327_at_extra_command(elm327_ctx_t *e, const char *cmd) {
         return false;
     }
 
-    if (reply)
-        elm327_send_string(e, reply);
+    elm327_send_string(e, reply);
     return true;
 }
 

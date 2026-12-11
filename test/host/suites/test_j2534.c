@@ -2009,9 +2009,12 @@ TEST(connect_reports_the_receive_ring_granted_to_each_channel_kind) {
 }
 
 TEST(a_short_heap_gives_a_can_channel_a_smaller_ring_and_says_so) {
-    idf_stub_heap_limit = J2534_RX_CAN_RING_BYTES / 4;
+    /* The default reserve is 2 logical channels (4156 + 4100 + 5 + 8192 each)
+     * plus an 8192-byte margin, 41088 bytes. 60000 free in all cannot give
+     * 32768 and keep that, but can give 16384. */
+    idf_stub_heap_free = 60000;
     connect_can(0);
-    TEST_ASSERT_EQUAL_INT(J2534_RX_CAN_RING_BYTES / 4, res.rx_queue_bytes);
+    TEST_ASSERT_EQUAL_INT(J2534_RX_CAN_RING_BYTES / 2, res.rx_queue_bytes);
     TEST_ASSERT_TRUE(res.rx_queue_bytes >= J2534_RX_RING_FLOOR_BYTES);
 }
 
@@ -2203,11 +2206,31 @@ TEST(the_overflow_mark_rides_on_the_frame_stored_after_the_loss) {
     fake_can_stage_overflow();
     receive_frames(0x200, 3);
 
+    /* The marked frame ends the batch and is its last entry; the two after it
+     * stay in the ring for the next Read. */
     TEST_ASSERT_EQUAL_INT(0, read_up_to(ch, 10));
-    TEST_ASSERT_EQUAL_INT(5, res.batch_count);
-    for (unsigned i = 0; i < 5; i++)
+    TEST_ASSERT_EQUAL_INT(3, res.batch_count);
+    for (unsigned i = 0; i < 3; i++)
         TEST_ASSERT_EQUAL_INT(i == 2 ? J2534_RX_OVERFLOW : 0,
                               res.batch[i].rx_status & J2534_RX_OVERFLOW);
+    TEST_ASSERT_EQUAL_INT(0, read_up_to(ch, 10));
+    TEST_ASSERT_EQUAL_INT(2, res.batch_count);
+    for (unsigned i = 0; i < 2; i++)
+        TEST_ASSERT_EQUAL_INT(0, res.batch[i].rx_status & J2534_RX_OVERFLOW);
+}
+
+TEST(a_marked_first_frame_is_a_batch_of_one) {
+    uint32_t ch = connect_can(0);
+    filter(ch, 1, 0, 0);
+    fake_can_stage_overflow();
+    receive_frames(0x200, 3);
+
+    TEST_ASSERT_EQUAL_INT(0, read_up_to(ch, 10));
+    TEST_ASSERT_EQUAL_INT(1, res.batch_count);
+    TEST_ASSERT_EQUAL_INT(J2534_RX_OVERFLOW,
+                          res.batch[0].rx_status & J2534_RX_OVERFLOW);
+    TEST_ASSERT_EQUAL_INT(0, read_up_to(ch, 10));
+    TEST_ASSERT_EQUAL_INT(2, res.batch_count);
 }
 
 TEST(a_ring_that_overflowed_reports_overflow_once_when_it_is_empty) {
@@ -2323,10 +2346,10 @@ TEST(a_held_batched_read_times_out_empty_like_any_other_read) {
     TEST_ASSERT_EQUAL_INT(J2534_EMPTY, res.status);
 }
 
-TEST(the_ring_holds_1500_frames_and_a_batched_read_returns_them_all_intact) {
+TEST(the_ring_holds_800_frames_and_a_batched_read_returns_them_all_intact) {
     uint32_t ch = connect_can(0);
     filter(ch, 1, 0, 0);
-    receive_frames(0x100, 1500);
+    receive_frames(0x100, 800);
 
     unsigned seen = 0;
     while (read_up_to(ch, 32) == 0) {
@@ -2337,7 +2360,7 @@ TEST(the_ring_holds_1500_frames_and_a_batched_read_returns_them_all_intact) {
                                   res.batch[i].rx_status & J2534_RX_OVERFLOW);
         }
     }
-    TEST_ASSERT_EQUAL_INT(1500, seen);
+    TEST_ASSERT_EQUAL_INT(800, seen);
     TEST_ASSERT_EQUAL_INT(J2534_EMPTY, res.status);
 }
 

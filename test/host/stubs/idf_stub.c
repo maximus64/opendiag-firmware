@@ -481,29 +481,60 @@ void vRingbufferReturnItem(RingbufHandle_t rb, void *item) {
  * ------------------------------------------------------------------ */
 
 size_t idf_stub_heap_limit = (size_t)-1;
+size_t idf_stub_heap_free = (size_t)-1;
+size_t idf_stub_heap_used;
 int idf_stub_heap_live;
+
+/* The size sits in front of the block so a free can give it back. */
+#define HEAP_HEADER 16u
 uint32_t idf_stub_heap_last_caps;
 
 void *heap_caps_malloc(size_t size, uint32_t caps) {
     idf_stub_heap_last_caps = caps;
     if (size > idf_stub_heap_limit)
         return NULL;
-    void *ptr = malloc(size ? size : 1);
+    unsigned char *block = malloc(HEAP_HEADER + (size ? size : 1));
 
-    if (ptr)
-        idf_stub_heap_live++;
-    return ptr;
+    if (!block)
+        return NULL;
+    memcpy(block, &size, sizeof(size));
+    idf_stub_heap_live++;
+    idf_stub_heap_used += size;
+    return block + HEAP_HEADER;
 }
 
 void heap_caps_free(void *ptr) {
     if (!ptr)
         return;
+    unsigned char *block = (unsigned char *)ptr - HEAP_HEADER;
+    size_t size;
+
+    memcpy(&size, block, sizeof(size));
     idf_stub_heap_live--;
-    free(ptr);
+    idf_stub_heap_used -= size;
+    free(block);
+}
+
+static size_t heap_less_used(size_t bytes) {
+    if (bytes == (size_t)-1)
+        return bytes;
+    return bytes > idf_stub_heap_used ? bytes - idf_stub_heap_used : 0;
+}
+
+size_t heap_caps_get_largest_free_block(uint32_t caps) {
+    (void)caps;
+    return heap_less_used(idf_stub_heap_limit);
+}
+
+size_t heap_caps_get_free_size(uint32_t caps) {
+    (void)caps;
+    return heap_less_used(idf_stub_heap_free);
 }
 
 void idf_stub_heap_reset(void) {
     idf_stub_heap_limit = (size_t)-1;
+    idf_stub_heap_free = (size_t)-1;
+    idf_stub_heap_used = 0;
     idf_stub_heap_live = 0;
     idf_stub_heap_last_caps = 0;
 }

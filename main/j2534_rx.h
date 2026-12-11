@@ -55,11 +55,15 @@ size_t j2534_rx_round(size_t bytes, size_t floor);
 
 /**
  * Open @p ring with @p preferred bytes, halving until the allocation succeeds
- * or @p floor is reached (both rounded to powers of two). The size granted is
- * `ring->size`. Returns false, leaving the ring closed, when even @p floor
- * cannot be allocated.
+ * or @p floor is reached (both rounded to powers of two). A size above the
+ * floor is kept only if, once allocated, the heap still has @p reserve bytes
+ * free in total and a block of at least @p floor, so a big ring cannot starve
+ * the buffers later channels and the BLE stack need. A @p reserve of 0 turns
+ * the check off. The floor is exempt. The size granted is `ring->size`. Returns false, leaving the ring closed, when
+ * even @p floor cannot be allocated.
  */
-bool j2534_rx_open(j2534_rx_ring_t *ring, size_t preferred, size_t floor);
+bool j2534_rx_open(j2534_rx_ring_t *ring, size_t preferred, size_t floor,
+                   size_t reserve);
 
 /** Release the memory and zero the ring, counters included. */
 void j2534_rx_close(j2534_rx_ring_t *ring);
