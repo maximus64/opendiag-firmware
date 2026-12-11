@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """04.04 I/O contracts and wire-operation budgets through the actual shared libraries."""
 import argparse
+from collections import deque
 from contextlib import contextmanager
 import ctypes as c
 from pathlib import Path
@@ -132,10 +133,14 @@ class Session:
 
 class LegacyIOTests(unittest.TestCase):
     @contextmanager
-    def session(self, protocol=6, customize=None, flags=None):
+    def session(self, protocol=6, customize=None, flags=None, batch=0):
         operations = []
 
         class Peer(mock_peer.LegacyPeer):
+            def __init__(self):
+                super().__init__()
+                self.batch_max = batch
+
             def respond(self, request):
                 operations.append(request.WhichOneof("command"))
                 response = super().respond(request)
@@ -168,6 +173,43 @@ class LegacyIOTests(unittest.TestCase):
             self.assertEqual(status, 0)
             self.assertEqual(bytes(received[0].Data[:5]), bytes.fromhex("18da11f101"))
             self.assertEqual(operations, ["select", "read"])
+
+    def drain(self, batch):
+        """Forty received frames read one at a time: (what was read, device reads, max_messages asked)."""
+        asks = []
+
+        def preload(peer, request, response):
+            name = request.WhichOneof("command")
+            if name == "connect":
+                peer.channels[response.id] = deque(
+                    mock_peer.pb.Message(protocol=5, timestamp_us=1000 + number,
+                                         data=bytes([0, 0, 7, 0xe8, number]), extra_data_index=5)
+                    for number in range(40))
+            elif name == "read":
+                asks.append(request.read.max_messages)
+
+        with self.session(5, flags=0, batch=batch, customize=preload) as (session, operations):
+            seen = []
+            while True:
+                status, received = session.read()
+                seen.append((status, [bytes(item.Data[:item.DataSize]) for item in received]))
+                if status:
+                    break
+            return seen, operations.count("read"), asks
+
+    def test_reads_through_the_shim_are_fetched_a_batch_at_a_time(self):
+        # The shim reads the native driver one message at a time; the native driver fetches ahead,
+        # so a device that batches is asked a few times, not once per frame, and the application
+        # sees the same messages either way.
+        plain, plain_reads, _ = self.drain(batch=0)
+        batched, batched_reads, asks = self.drain(batch=32)
+        self.assertEqual(batched, plain)
+        self.assertEqual([data for _, data in plain[:-1]],
+                         [[bytes([0, 0, 7, 0xe8, number])] for number in range(40)])
+        self.assertEqual(plain[-1], (16, []))
+        self.assertGreaterEqual(plain_reads, 41)
+        self.assertLessEqual(batched_reads, 4)
+        self.assertEqual(set(asks), {32})
 
     def test_flow_filter_accepts_the_identifier_mask_from_appendix_b(self):
         # SAE J2534 04.04 Appendix B.1: 11-bit identifiers, mask 00 00 07 FF selects 0x7FF exactly.

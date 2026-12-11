@@ -21,9 +21,6 @@
 
 /** The largest request heap_caps_malloc() grants; larger ones return NULL. */
 extern size_t idf_stub_heap_limit;
-/** The free internal heap in total before anything is allocated; what
- *  heap_caps_get_free_size() reports is this less the bytes outstanding. */
-extern size_t idf_stub_heap_free;
 /** Bytes granted and not yet freed. */
 extern size_t idf_stub_heap_used;
 /** Requests granted and not yet freed. */
@@ -33,10 +30,6 @@ extern uint32_t idf_stub_heap_last_caps;
 
 void *heap_caps_malloc(size_t size, uint32_t caps);
 void heap_caps_free(void *ptr);
-/** The largest block now: idf_stub_heap_limit, one block, less the bytes
- *  outstanding. */
-size_t heap_caps_get_largest_free_block(uint32_t caps);
-size_t heap_caps_get_free_size(uint32_t caps);
 
 /** Put the stub back to an unlimited heap with nothing outstanding. */
 void idf_stub_heap_reset(void);

@@ -121,15 +121,17 @@ Use a full path and set it for both the configuration utility and diagnostic app
 The Windows utility saves the override or system file, starting with defaults for a new file.
 
 The config file must exist, and the DLLs must match the firmware. The driver accepts wire
-revisions 3 and 4 (`J2534_PROTOCOL_REVISION` in `main/j2534.h`, reported as
-`Capabilities.wire_version`) and nothing else. Firmware reports 3 from commit 3d0e64b onward, so
-64d34fa and later, and 4 from the receive-buffering change; earlier firmware reports 1. Revision 4
-adds batched reads and the receive ring size, which the driver does not use, so a driver built for
-3 and 4 talks to both. A DLL built for another revision cannot talk to current firmware, so install
-DLLs built from the same tree. The protocol is described in `docs/j2534.md`.
+revision 4 (`J2534_PROTOCOL_REVISION` in `main/j2534.h`, reported as `Capabilities.wire_version`)
+and nothing else; firmware that reports 1 to 3 must be updated. A DLL built for another revision
+cannot talk to current firmware, so install DLLs built from the same tree. The protocol is described in `docs/j2534.md`.
 
 Logging is off by default. Enable it in the Windows utility or set `Enabled=1` under `[logging]`.
 If the user log directory cannot be created, logs go beside the library.
+
+## Bench tools
+
+The receive and transmit bench tools (`bench_rx.py`, `bench_rx_ble.py`, `bench_can.py`) and their tests now live in the separate `j2534_tools` repository, which tests any J2534 driver and adapter.
+For a receive check, the mock ECU's `load <percent> <seconds>` command is the sender: its frames carry a counter and its complement.
 
 ## References
 

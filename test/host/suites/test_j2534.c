@@ -2009,10 +2009,8 @@ TEST(connect_reports_the_receive_ring_granted_to_each_channel_kind) {
 }
 
 TEST(a_short_heap_gives_a_can_channel_a_smaller_ring_and_says_so) {
-    /* The default reserve is 2 logical channels (4156 + 4100 + 5 + 8192 each)
-     * plus an 8192-byte margin, 41088 bytes. 60000 free in all cannot give
-     * 32768 and keep that, but can give 16384. */
-    idf_stub_heap_free = 60000;
+    /* A heap that cannot give 32 KiB in one block steps down by halves. */
+    idf_stub_heap_limit = J2534_RX_CAN_RING_BYTES - 1;
     connect_can(0);
     TEST_ASSERT_EQUAL_INT(J2534_RX_CAN_RING_BYTES / 2, res.rx_queue_bytes);
     TEST_ASSERT_TRUE(res.rx_queue_bytes >= J2534_RX_RING_FLOOR_BYTES);
@@ -2083,7 +2081,7 @@ TEST(the_rings_of_two_channels_are_separate_and_a_flood_marks_only_one) {
     TEST_ASSERT_EQUAL_INT(0x100, be32_of(res.message.data.bytes));
 }
 
-TEST(a_read_without_max_messages_is_answered_exactly_as_revision_3_did) {
+TEST(a_read_without_max_messages_is_answered_with_one_message) {
     uint32_t ch = connect_can(0);
     filter(ch, 1, 0, 0);
     const uint8_t data[8] = {3, 0x41, 0x0c, 0x55, 0, 0, 0, 0};
@@ -2094,7 +2092,7 @@ TEST(a_read_without_max_messages_is_answered_exactly_as_revision_3_did) {
     uint32_t stamp = res.message.timestamp_us;
     TEST_ASSERT_TRUE(stamp != 0);
 
-    /* The bytes a revision 3 device sent for this frame, built by hand:
+    /* The bytes sent for this frame before batching existed, built by hand:
      * count = 1, then the message: protocol, timestamp, extra_data_index and
      * data (the identifier, then the payload). */
     uint8_t golden[64], body[48];

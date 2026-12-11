@@ -11,47 +11,16 @@ menu "OpenDIAG CAN receive buffering"
             writes it, so it cannot live in PSRAM). One controller, so one
             queue. See docs/j2534.md (Receive buffering).
 
-    config OPENDIAG_J2534_CAN_RX_RING_LOG2
-        int "Preferred J2534 CAN receive ring, as a power of two (bytes)"
-        range 8 24
-        default 15
-        help
-            A J2534 CAN channel asks for a ring of 2^N bytes (15 gives 32 KiB,
-            819 frames of the longest kind at 40 bytes each) and steps down
-            by halving to the floor below when memory is short. The size
-            granted is reported to the host on Connect.
-
     config OPENDIAG_J2534_RX_RING_FLOOR_LOG2
         int "Smallest J2534 receive ring, as a power of two (bytes)"
-        range 8 24
+        range 13 24
         default 13
         help
             Every channel kind that is not CAN gets exactly this ring, and a
-            CAN channel is never given less. 13 is 8 KiB, the size before the
-            fallback existed. Connect fails only when this cannot be allocated.
-
-    config OPENDIAG_J2534_RX_HEAP_MARGIN
-        int "Heap kept free when sizing the CAN receive ring, in bytes"
-        range 0 262144
-        default 8192
-        help
-            A CAN channel takes a ring larger than the floor only if the heap
-            keeps this much, on top of what every logical channel needs (a
-            transmit buffer, an ISO-TP assembly buffer and a floor-size ring
-            each), free in total after the ring is allocated, and a block big
-            enough for a floor-size ring must remain. The margin covers the BLE
-            stack's runtime allocations and fragmentation. The default is a
-            starting value; the 8 KiB has not been tuned on a device.
-
-    config OPENDIAG_J2534_READ_BATCH_MAX
-        int "Most frames one J2534 Read may return"
-        range 1 36
-        default 32
-        help
-            The cap on Read.max_messages. A frame of the longest kind encodes
-            to 27 bytes and the rest of the reply takes 32, so 32 frames are
-            896 bytes. The build asserts that a full batch fits one wire
-            fragment (1024 bytes), which is why the range ends at 36 (1004
-            bytes). The protobuf array holds 64.
+            CAN channel is never given less. 13 is 8 KiB. A CAN channel asks
+            for 32 KiB and steps down by halves to this when the heap is
+            short; the size granted is reported to the host on Connect.
+            Connect fails only when this cannot be allocated. The build fails
+            if this exceeds 15, the CAN ring.
 
 endmenu

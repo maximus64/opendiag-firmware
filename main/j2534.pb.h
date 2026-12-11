@@ -133,7 +133,7 @@ typedef struct _opendiag_FastInit {
 
 /* Waits up to timeout_ms on the device for a message; zero answers at once.
  max_messages (wire revision 4): 0 or 1 asks for one message, answered in
- Response.message exactly as revision 3 did. More than 1 asks a CAN channel for
+ Response.message, the only form before batching. More than 1 asks a CAN channel for
  up to that many already received frames in Response.batch (never fewer than
  one: the wait is for the first frame, not for the batch to fill). The device
  caps it at Capabilities.read_batch_max. A channel or message that cannot be

@@ -90,9 +90,9 @@ generates its own copy under its build dir. Generated `*.pb.*` files are exclude
 
 Changing the wire format or RPC semantics means bumping `J2534_PROTOCOL_REVISION` in `main/j2534.h`;
 the driver accepts only the revisions it lists (`ACCEPTED_WIRE` in `j2534_driver/driver/api.cpp`, today
-3 and 4), so widening it is a deliberate change to that set. A revision N+1 device must still answer a
-request that does not use its new fields exactly as revision N did. The J2534 interface is documented in
-`docs/j2534.md`.
+4 only), so widening it is a deliberate change to that set. While the project is early the driver does
+not keep compatibility with older firmware: a mismatch asks the user to update. The J2534 interface is
+documented in `docs/j2534.md`.
 
 ## Firmware architecture
 

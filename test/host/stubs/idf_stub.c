@@ -481,7 +481,6 @@ void vRingbufferReturnItem(RingbufHandle_t rb, void *item) {
  * ------------------------------------------------------------------ */
 
 size_t idf_stub_heap_limit = (size_t)-1;
-size_t idf_stub_heap_free = (size_t)-1;
 size_t idf_stub_heap_used;
 int idf_stub_heap_live;
 
@@ -515,25 +514,8 @@ void heap_caps_free(void *ptr) {
     free(block);
 }
 
-static size_t heap_less_used(size_t bytes) {
-    if (bytes == (size_t)-1)
-        return bytes;
-    return bytes > idf_stub_heap_used ? bytes - idf_stub_heap_used : 0;
-}
-
-size_t heap_caps_get_largest_free_block(uint32_t caps) {
-    (void)caps;
-    return heap_less_used(idf_stub_heap_limit);
-}
-
-size_t heap_caps_get_free_size(uint32_t caps) {
-    (void)caps;
-    return heap_less_used(idf_stub_heap_free);
-}
-
 void idf_stub_heap_reset(void) {
     idf_stub_heap_limit = (size_t)-1;
-    idf_stub_heap_free = (size_t)-1;
     idf_stub_heap_used = 0;
     idf_stub_heap_live = 0;
     idf_stub_heap_last_caps = 0;

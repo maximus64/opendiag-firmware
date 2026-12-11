@@ -82,7 +82,7 @@ message FastInit {
 }
 // Waits up to timeout_ms on the device for a message; zero answers at once.
 // max_messages (wire revision 4): 0 or 1 asks for one message, answered in
-// Response.message exactly as revision 3 did. More than 1 asks a CAN channel for
+// Response.message, the only form before batching. More than 1 asks a CAN channel for
 // up to that many already received frames in Response.batch (never fewer than
 // one: the wait is for the first frame, not for the batch to fill). The device
 // caps it at Capabilities.read_batch_max. A channel or message that cannot be
@@ -159,7 +159,7 @@ message Capabilities {
   uint32 fragment_bytes = 7;
   uint32 rpc_bytes = 8;
   // The receive ring a physical CAN channel asks for first (wire revision 4;
-  // revisions 1 to 3 gave every channel this size). Every other channel kind is
+  // earlier firmware gave every channel this size). Every other channel kind is
   // given rx_queue_min_bytes. The ring actually granted is Response.rx_queue_bytes.
   uint32 rx_queue_bytes = 9;
   uint32 tx_queue_messages = 10;

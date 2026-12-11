@@ -5,6 +5,7 @@
 #include "version.h"
 #include <algorithm>
 #include <ctype.h>
+#include <deque>
 #include <map>
 #include <stdexcept>
 #include <stdio.h>
@@ -19,6 +20,10 @@ struct Channel {
     std::map<J2534_ULONG, J2534_ULONG> filters;
     std::map<J2534_ULONG, J2534_ULONG> periodic;
     std::map<J2534_ULONG, J2534_ULONG> repeats;
+    // Frames fetched ahead of the application: one batch from the device, served before the
+    // device is asked again. Never more than one batch (it is filled only when empty), and it
+    // is only touched under enterApi(), so it needs no lock. Dropped with the channel.
+    std::deque<opendiag_RxFrame> rx;
 };
 
 struct Device {
@@ -135,6 +140,10 @@ static J2534_LONG checkDevice(J2534_ULONG id) {
     return STATUS_NOERROR;
 }
 
+// What the device sends for one received frame is smaller than a message; keep it in that form
+// and expand it only when it is served, so a queued batch stays small.
+static_assert(sizeof(opendiag_RxFrame) <= 32, "a queued frame is the compact wire form");
+
 static J2534_LONG checkChannel(J2534_ULONG id, Channel *&channel) {
     J2534_LONG status = checkDevice();
     if (status) {
@@ -176,10 +185,9 @@ static J2534_LONG rpc(const opendiag_Request &request,
 // The firmware contract this driver was built against. A mismatch means firmware and
 // driver came from different protocol revisions, so name the field that differs instead
 // of failing blind: PassThruGetLastError is the only channel a host application has.
-// Wire revisions this driver speaks, as a set: 3, and 4, which adds batched reads and a receive
-// ring size on Connect that this driver never asks for. A revision 4 device answers every request
-// the driver sends as revision 3 did, so one code path serves both. Anything else is refused.
-static const uint32_t ACCEPTED_WIRE[] = {3, 4};
+// Wire revisions this driver speaks, as a set. Revision 4 adds batched reads, which the driver
+// uses, and the receive ring size on Connect. Earlier revisions are refused: update the firmware.
+static const uint32_t ACCEPTED_WIRE[] = {4};
 
 static bool wireAccepted(uint32_t wire) {
     for (uint32_t accepted : ACCEPTED_WIRE) {
@@ -230,10 +238,9 @@ static bool compatible(Link &link, opendiag_Capabilities *capabilities = NULL) {
     if (!wireAccepted(caps.wire_version)) {
         platform::format(detail,
                          sizeof(detail),
-                         "firmware wire %u, driver needs %u or %u; update one of them",
+                         "firmware wire %u, driver needs %u; update one of them",
                          (unsigned)caps.wire_version,
-                         (unsigned)ACCEPTED_WIRE[0],
-                         (unsigned)ACCEPTED_WIRE[1]);
+                         (unsigned)ACCEPTED_WIRE[0]);
         return false;
     }
     if (caps.api_version != REQUIRED_API) {
@@ -634,6 +641,55 @@ J2534_LONG PassThruQueueMsgs(J2534_ULONG id, PASSTHRU_MSG *messages, J2534_ULONG
     return STATUS_NOERROR;
 }
 
+// The message a queued frame stands for. The channel's protocol and a zero handle and tx_flags
+// are implied; an indication carries extra_data_index 0 (protocol/j2534.proto, RxFrame).
+static void expandFrame(const Channel &channel,
+                        const opendiag_RxFrame &frame,
+                        opendiag_Message &message) {
+    message = opendiag_Message();
+    message.protocol = channel.protocol;
+    message.rx_status = frame.rx_status;
+    message.timestamp_us = frame.timestamp_us;
+    message.extra_data_index = frame.indication ? 0 : frame.data.size;
+    message.data.size = frame.data.size;
+    memcpy(message.data.bytes, frame.data.bytes, frame.data.size);
+}
+
+// Asks the device for the next frames on a channel, waiting up to waitMs for the first. Always
+// asks for the device's whole batch: an application that reads one message at a time would
+// otherwise cost a round trip per frame. A batch is queued (the caller takes from it). A reply in
+// the single-message form, which is every channel kind and message that cannot be batched, is
+// returned in `single` and not queued.
+static J2534_LONG fetch(Channel &channel,
+                        uint32_t waitMs,
+                        bool &gotSingle,
+                        opendiag_Message &single) {
+    opendiag_Request request = {};
+    opendiag_Response response = {};
+    request.which_command = opendiag_Request_read_tag;
+    request.command.read.id = channel.remote;
+    request.command.read.timeout_ms = waitMs;
+    uint32_t batch = device->capabilities.read_batch_max;
+    request.command.read.max_messages = batch > 1 ? batch : 0;
+    gotSingle = false;
+    J2534_LONG status = rpc(request, response, waitMs);
+    if (status) {
+        return status;
+    }
+    if (response.batch_count) {
+        for (pb_size_t i = 0; i < response.batch_count; ++i) {
+            channel.rx.push_back(response.batch[i]);
+        }
+        return STATUS_NOERROR;
+    }
+    if (!response.has_message || response.count != 1) {
+        return ERR_INVALID_MSG;
+    }
+    single = response.message;
+    gotSingle = true;
+    return STATUS_NOERROR;
+}
+
 J2534_LONG PassThruReadMsgs(J2534_ULONG id,
                             PASSTHRU_MSG *messages,
                             J2534_ULONG *count,
@@ -673,51 +729,69 @@ J2534_LONG PassThruReadMsgs(J2534_ULONG id,
     }
 
     // Keep caller outputs untouched until the read result permits returning messages.
-    // Each read waits on the device for the time left, which answers as soon as a
-    // message arrives and reports empty only once that time has run out.
+    // Frames come from the channel's queue first. When it is empty the device is asked for the
+    // next batch, waiting on the device for the time left: it answers as soon as a frame
+    // arrives, never waiting for the batch to fill, and reports empty only once that time has run
+    // out. Whatever the application does not take stays queued for its next call.
     uint32_t start = platform::milliseconds();
     std::vector<opendiag_Message> collected;
     while (collected.size() < requested) {
-        opendiag_Request request = {};
-        opendiag_Response response = {};
-        uint32_t elapsed = platform::milliseconds() - start;
-        request.which_command = opendiag_Request_read_tag;
-        request.command.read.id = channel->remote;
-        request.command.read.timeout_ms = timeout > elapsed ? timeout - elapsed : 0;
-        status = rpc(request, response, request.command.read.timeout_ms);
-        if (status == ERR_BUFFER_EMPTY) {
-            if (collected.empty()) {
-                status = ERR_BUFFER_EMPTY;
-            } else if (timeout) {
-                status = ERR_TIMEOUT;
-            } else {
-                status = STATUS_NOERROR;
+        opendiag_Message next = {};
+        if (channel->rx.empty()) {
+            uint32_t elapsed = platform::milliseconds() - start;
+            bool single = false;
+            status = fetch(*channel, timeout > elapsed ? timeout - elapsed : 0, single, next);
+            if (status == ERR_BUFFER_EMPTY) {
+                if (collected.empty()) {
+                    status = ERR_BUFFER_EMPTY;
+                } else if (timeout) {
+                    status = ERR_TIMEOUT;
+                } else {
+                    status = STATUS_NOERROR;
+                }
+                break;
             }
-            break;
-        }
-        if (status) {
-            return status;
-        }
-        if (!response.has_message || response.count != 1) {
-            return ERR_INVALID_MSG;
+            if (status == ERR_BUFFER_OVERFLOW) {
+                // Frames were lost and nothing was stored after the loss (J2534-1 05.00 7.3.10):
+                // an error that returns at once, with what this call already has.
+                break;
+            }
+            if (status) {
+                // A broken link drops the session, so nothing is returned. Any other error
+                // returns the frames already taken from the queue rather than losing them.
+                if (!device->disconnected) {
+                    for (size_t i = 0; i < collected.size(); ++i) {
+                        copyMessage(collected[i], messages[i]);
+                    }
+                    *count = (J2534_ULONG)collected.size();
+                }
+                return status;
+            }
+            if (!single) {
+                continue;  // A batch was queued; take from it.
+            }
+        } else {
+            expandFrame(*channel, channel->rx.front(), next);
+            channel->rx.pop_front();
         }
         // The small-buffer rule requires a truncated copy and discards the suffix. The copy is
         // counted, so the caller can find it, and the messages already taken in this call are
-        // returned with it rather than dropped.
-        if (response.message.data.size > messages[collected.size()].DataBufferSize) {
-            copyMessage(response.message, messages[collected.size()]);
+        // returned with it rather than dropped. The frames after it stay queued.
+        if (next.data.size > messages[collected.size()].DataBufferSize) {
+            copyMessage(next, messages[collected.size()]);
             for (size_t i = 0; i < collected.size(); ++i) {
                 copyMessage(collected[i], messages[i]);
             }
             *count = (J2534_ULONG)(collected.size() + 1);
             return ERR_BUFFER_TOO_SMALL;
         }
-        collected.push_back(response.message);
-        if (response.message.rx_status & BUFFER_OVERFLOW) {
+        collected.push_back(next);
+        if (next.rx_status & BUFFER_OVERFLOW) {
             status = ERR_BUFFER_OVERFLOW;
             break;
         }
-        if (timeout && platform::milliseconds() - start >= timeout &&
+        // Only a wait on the device runs out the time: frames already queued cost none.
+        if (channel->rx.empty() && timeout && platform::milliseconds() - start >= timeout &&
             collected.size() < requested) {
             status = ERR_TIMEOUT;
             break;
@@ -754,11 +828,15 @@ J2534_LONG PassThruSelect(SCHANNELSET *set, J2534_ULONG type, J2534_ULONG timeou
         return ERR_EXCEEDED_LIMIT;
     }
 
+    // A channel holding fetched frames is readable without asking the device. Only the others go
+    // to it, with the threshold lowered by the channels already readable, and the wait cut to
+    // none when those are enough. Its answer is merged back in the caller's order.
     opendiag_Request request = {};
     request.which_command = opendiag_Request_select_tag;
     request.command.select.type = type;
-    request.command.select.channels_count = (pb_size_t)set->ChannelCount;
     std::vector<J2534_ULONG> original;
+    std::vector<J2534_ULONG> queued;
+    std::vector<J2534_ULONG> asked;
     for (unsigned i = 0; i < set->ChannelCount; ++i) {
         Channel *channel = NULL;
         status = checkChannel(set->ChannelList[i], channel);
@@ -769,37 +847,55 @@ J2534_LONG PassThruSelect(SCHANNELSET *set, J2534_ULONG type, J2534_ULONG timeou
             return ERR_INVALID_CHANNEL_ID;
         }
         original.push_back(set->ChannelList[i]);
-        request.command.select.channels[i] = channel->remote;
+        if (!channel->rx.empty()) {
+            queued.push_back(set->ChannelList[i]);
+        } else {
+            request.command.select.channels[asked.size()] = channel->remote;
+            asked.push_back(set->ChannelList[i]);
+        }
     }
+    request.command.select.channels_count = (pb_size_t)asked.size();
 
     // The device waits until the threshold is met or the timeout passes, then answers
     // with whichever channels are readable.
-    request.command.select.threshold = set->ChannelThreshold;
-    request.command.select.timeout_ms = timeout;
+    J2534_ULONG have = (J2534_ULONG)queued.size();
+    bool satisfied = have >= set->ChannelThreshold;
+    request.command.select.threshold = satisfied ? 0 : set->ChannelThreshold - have;
+    request.command.select.timeout_ms = satisfied ? 0 : timeout;
     opendiag_Response response = {};
-    status = rpc(request, response, timeout);
-    if (status && status != ERR_BUFFER_EMPTY) {
-        return status;
+    if (!asked.empty()) {
+        status = rpc(request, response, request.command.select.timeout_ms);
+        if (status && status != ERR_BUFFER_EMPTY) {
+            return status;
+        }
     }
-    if (response.channels_count > original.size()) {
+    if (response.channels_count > asked.size()) {
         return ERR_INVALID_MSG;
     }
-    J2534_ULONG readable[5] = {};
+    std::vector<J2534_ULONG> deviceReadable;
     for (unsigned i = 0; i < response.channels_count; ++i) {
         unsigned j = 0;
-        while (j < original.size() && request.command.select.channels[j] != response.channels[i]) {
+        while (j < asked.size() && request.command.select.channels[j] != response.channels[i]) {
             ++j;
         }
-        if (j == original.size() ||
-            std::find(readable, readable + i, original[j]) != readable + i) {
+        if (j == asked.size() ||
+            std::find(deviceReadable.begin(), deviceReadable.end(), asked[j]) !=
+                deviceReadable.end()) {
             return ERR_INVALID_MSG;
         }
-        readable[i] = original[j];
+        deviceReadable.push_back(asked[j]);
     }
-    std::copy(readable, readable + response.channels_count, set->ChannelList);
-    bool enough = response.channels_count >= set->ChannelThreshold;
-    set->ChannelCount = response.channels_count;
-    if (!response.channels_count) {
+    // Channels with frames in hand first, then the device's answer in the order it gave.
+    unsigned readable = 0;
+    for (size_t i = 0; i < queued.size(); ++i) {
+        set->ChannelList[readable++] = queued[i];
+    }
+    for (size_t i = 0; i < deviceReadable.size(); ++i) {
+        set->ChannelList[readable++] = deviceReadable[i];
+    }
+    bool enough = readable >= set->ChannelThreshold;
+    set->ChannelCount = readable;
+    if (!readable) {
         return ERR_BUFFER_EMPTY;
     }
     if (timeout && !enough) {
@@ -1229,6 +1325,11 @@ static J2534_LONG clearChannelIoctl(Channel &channel, J2534_ULONG id, void *inpu
     status = rpc(request, response);
     if (!status && id == CLEAR_MSG_FILTERS) {
         channel.filters.clear();
+    }
+
+    // The device emptied its ring; what was fetched ahead is as old, so it goes too.
+    if (!status && id == CLEAR_RX_QUEUE) {
+        channel.rx.clear();
     }
 
     if (!status && id == CLEAR_PERIODIC_MSGS) {

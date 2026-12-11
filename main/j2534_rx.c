@@ -16,21 +16,6 @@ uint8_t *j2534_rx_alloc(size_t bytes) {
 
 void j2534_rx_free(uint8_t *buf) { heap_caps_free(buf); }
 
-/* Whether, with a ring just allocated, the heap still holds @p reserve in total
- * and, if anything is to be kept, one block of at least @p block. The reserve
- * is what later channels and the BLE stack allocate, and those are many small
- * blocks, so it is judged against the heap as a whole; asking one block to hold
- * it would turn a single stray allocation in the middle of the heap into a
- * smaller ring on every later connect. @p block is the largest single buffer a
- * later channel needs. Measured after the allocation because that is when the
- * heap's real layout is known. */
-static bool heap_keeps(size_t reserve, size_t block) {
-    if (!reserve)
-        return true;
-    return heap_caps_get_free_size(RX_RING_CAPS) >= reserve &&
-           heap_caps_get_largest_free_block(RX_RING_CAPS) >= block;
-}
-
 size_t j2534_rx_round(size_t bytes, size_t floor) {
     size_t size = 1;
 
@@ -44,8 +29,7 @@ size_t j2534_rx_round(size_t bytes, size_t floor) {
     return size;
 }
 
-bool j2534_rx_open(j2534_rx_ring_t *ring, size_t preferred, size_t floor,
-                   size_t reserve) {
+bool j2534_rx_open(j2534_rx_ring_t *ring, size_t preferred, size_t floor) {
     size_t lowest = j2534_rx_round(floor, 1);
     size_t size = j2534_rx_round(preferred, lowest);
 
@@ -53,15 +37,8 @@ bool j2534_rx_open(j2534_rx_ring_t *ring, size_t preferred, size_t floor,
     for (;;) {
         ring->buf = j2534_rx_alloc(size);
         if (ring->buf) {
-            /* The floor is exempt from the reserve: a channel that cannot have
-             * it cannot connect at all, while a larger ring only buys
-             * buffering. */
-            if (size <= lowest || heap_keeps(reserve, lowest)) {
-                ring->size = size;
-                return true;
-            }
-            j2534_rx_free(ring->buf);
-            ring->buf = NULL;
+            ring->size = size;
+            return true;
         }
         if (size <= lowest)
             return false;

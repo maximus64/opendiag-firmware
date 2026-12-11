@@ -19,11 +19,6 @@
 #define CHANNELS (J2534_PHYSICAL_MAX + J2534_LOGICAL_MAX)
 #define MSG_HEADER 28u
 #define TX_BYTES (J2534_DATA_MAX + MSG_HEADER)
-/* What a CAN ring leaves free: every logical channel's buffers (transmit,
- * ISO-TP assembly, a floor-size ring) so LogicalConnect still succeeds, and the
- * configured margin for the BLE stack and fragmentation. */
-#define RX_HEAP_RESERVE                                                            (J2534_LOGICAL_MAX *                                                                (TX_BYTES + ISOTP_MAX_PAYLOAD + 5u + J2534_RX_RING_FLOOR_BYTES) +          J2534_RX_HEAP_MARGIN_BYTES)
-
 /* The longest encoding of one RxFrame in Response.batch: rx_status 3 bytes (a
  * 12-bit value), timestamp 6, data 14 (tag, length, 4-byte identifier and 8
  * bytes), indication 2, and 2 for the entry's own tag and length. */
@@ -265,15 +260,14 @@ static channel_t *allocate_channel(bool logical) {
 
 /* Opens the channel's receive ring, sized for its kind. A CAN channel is the
  * one that can take a flood, so it asks for the large ring and takes what the
- * heap can give down to the floor, leaving RX_HEAP_RESERVE free; every other
- * kind takes the floor. Fails only when the floor itself cannot be had. */
+ * heap can give down to the floor; every other kind takes the floor. Fails
+ * only when the floor itself cannot be had. */
 static bool open_rx_ring(channel_t *channel) {
     size_t preferred = channel->protocol == J2534_CAN
                            ? J2534_RX_CAN_RING_BYTES
                            : J2534_RX_RING_FLOOR_BYTES;
 
-    return j2534_rx_open(&channel->rx, preferred, J2534_RX_RING_FLOOR_BYTES,
-                         RX_HEAP_RESERVE);
+    return j2534_rx_open(&channel->rx, preferred, J2534_RX_RING_FLOOR_BYTES);
 }
 
 static void enqueue_rx(channel_t *channel, uint32_t handle, uint32_t status,
