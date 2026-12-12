@@ -13,6 +13,7 @@
 #include "esp_timer.h"
 #include "ble_uart.h"
 #include "board.h"
+#include "board_features.h"
 #include "can_bus.h"
 #include "comm_iface.h"
 #include "common.h"
@@ -21,7 +22,6 @@
 #include "j1850_vpw.h"
 #include "j2534.h"
 #include "kline.h"
-#include "board_features.h"
 #include "link.h"
 #include "slcan.h"
 #include "soc/rtc_cntl_reg.h"
@@ -1510,8 +1510,8 @@ static void canport_command(int argc, char **argv) {
             return;
         }
     }
-    printf("canport: %s\n", can_bus_aux() ? "aux (J3, listen-only)"
-                                          : "obd (pins 6/14)");
+    printf("canport: %s\n",
+           can_bus_aux() ? "aux (J3, listen-only)" : "obd (pins 6/14)");
 }
 
 /**

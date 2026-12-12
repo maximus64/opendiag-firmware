@@ -158,8 +158,8 @@ TEST(hex_string_to_u8_array_decodes_both_cases_of_each_digit) {
     static const uint8_t expect[4] = {0x0A, 0xFF, 0x1B, 0x2C};
     uint8_t out[4] = {0};
 
-    TEST_ASSERT_EQUAL_INT(4,
-                          hex_string_to_u8_array("0aFf1B2c", 8, out, sizeof(out)));
+    TEST_ASSERT_EQUAL_INT(
+        4, hex_string_to_u8_array("0aFf1B2c", 8, out, sizeof(out)));
     TEST_ASSERT_EQUAL_MEM(expect, out, sizeof(expect));
 }
 
@@ -173,8 +173,8 @@ TEST(hex_string_to_u8_array_of_nothing_is_zero_bytes) {
 TEST(hex_string_to_u8_array_refuses_more_bytes_than_fit_and_writes_nothing) {
     uint8_t out[2] = {0xEE, 0xEE};
 
-    TEST_ASSERT_EQUAL_INT(-2,
-                          hex_string_to_u8_array("010203", 6, out, sizeof(out)));
+    TEST_ASSERT_EQUAL_INT(
+        -2, hex_string_to_u8_array("010203", 6, out, sizeof(out)));
     TEST_ASSERT_EQUAL_INT(0xEE, out[0]);
     TEST_ASSERT_EQUAL_INT(0xEE, out[1]);
 }

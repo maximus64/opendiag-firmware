@@ -60,6 +60,7 @@ static const tusb_desc_device_t cdc_device_descriptor = {
 
 /* TUD_CDC_DESCRIPTOR, plus iFunction so hosts name the ports "COM"/"DEBUG".
  * Protocol stays NONE: the data link's grammar is host-selected at runtime. */
+// clang-format off: one descriptor per line, each under its own comment.
 #define OPENDIAG_CDC_DESCRIPTOR(_itfnum, _stridx, _ep_notif, _ep_notif_size,   \
                                 _epout, _epin, _epsize)                        \
     /* Interface Association */                                                \
@@ -90,6 +91,7 @@ static const tusb_desc_device_t cdc_device_descriptor = {
     7, TUSB_DESC_ENDPOINT, _epout, TUSB_XFER_BULK, U16_TO_U8S_LE(_epsize), 0,  \
     /* Endpoint In */                                                          \
     7, TUSB_DESC_ENDPOINT, _epin, TUSB_XFER_BULK, U16_TO_U8S_LE(_epsize), 0
+// clang-format on
 
 static const uint8_t desc_configuration[] = {
     /* Declare the full USB-only draw, including the active radio. */

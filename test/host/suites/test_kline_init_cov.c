@@ -1205,7 +1205,8 @@ TEST(five_baud_stops_before_the_address_word_when_the_uart_rejects_the_rate) {
     TEST_ASSERT_FALSE(g.link.connected);
 }
 
-TEST(five_baud_without_a_sync_pattern_times_out_after_w1_and_sends_the_full_address) {
+TEST(
+    five_baud_without_a_sync_pattern_times_out_after_w1_and_sends_the_full_address) {
     TEST_ASSERT_EQUAL_INT(ESP_OK, kline_open(NULL));
     bus_init_t init = {.address = 0x33};
     capture_edges = true;

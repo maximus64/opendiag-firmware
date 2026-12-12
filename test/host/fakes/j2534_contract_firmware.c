@@ -120,7 +120,8 @@ int contract_inject_lost(const uint8_t *data, size_t len) {
  * after the first frame of a multi-frame send. Same encoding as
  * contract_inject. CAN only.
  */
-int contract_stage_response(unsigned protocol, const uint8_t *data, size_t len) {
+int contract_stage_response(unsigned protocol, const uint8_t *data,
+                            size_t len) {
     if (protocol != J2534_CAN || len < 4 || len > 12)
         return -1;
     uint32_t id = 0;

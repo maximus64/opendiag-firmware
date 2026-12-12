@@ -1532,9 +1532,9 @@ TEST(owner_and_bus_names_fall_back_for_values_outside_their_range) {
 }
 
 TEST(an_out_of_range_owner_or_bus_cannot_be_opened) {
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG,
-                          vif_bus_open((vif_owner_t)VIF_OWNER_COUNT,
-                                       VIF_BUS_CAN, &can500));
+    TEST_ASSERT_EQUAL_INT(
+        ESP_ERR_INVALID_ARG,
+        vif_bus_open((vif_owner_t)VIF_OWNER_COUNT, VIF_BUS_CAN, &can500));
     TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG,
                           vif_bus_open(VIF_OWNER_LINK, VIF_BUS_NONE, NULL));
     TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG,
@@ -1549,9 +1549,9 @@ TEST(closing_a_bus_nobody_holds_is_a_no_op_and_a_bad_handle_is_refused) {
     TEST_ASSERT_EQUAL_INT(ESP_OK, vif_bus_close(VIF_OWNER_LINK, VIF_BUS_CAN));
     TEST_ASSERT_EQUAL_INT(0, fake_can_teardown_count());
 
-    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG,
-                          vif_bus_close((vif_owner_t)VIF_OWNER_COUNT,
-                                        VIF_BUS_CAN));
+    TEST_ASSERT_EQUAL_INT(
+        ESP_ERR_INVALID_ARG,
+        vif_bus_close((vif_owner_t)VIF_OWNER_COUNT, VIF_BUS_CAN));
     TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG,
                           vif_bus_close(VIF_OWNER_LINK, VIF_BUS_NONE));
 }
@@ -1564,9 +1564,9 @@ TEST(release_all_refuses_an_out_of_range_owner) {
 TEST(the_current_claim_of_a_bad_owner_or_bus_is_none) {
     vif_bus_open(VIF_OWNER_LINK, VIF_BUS_CAN, &can500);
 
-    TEST_ASSERT_EQUAL_INT(VIF_BUS_NONE,
-                          vif_bus_current((vif_owner_t)VIF_OWNER_COUNT,
-                                          VIF_BUS_CAN));
+    TEST_ASSERT_EQUAL_INT(
+        VIF_BUS_NONE,
+        vif_bus_current((vif_owner_t)VIF_OWNER_COUNT, VIF_BUS_CAN));
     TEST_ASSERT_EQUAL_INT(VIF_BUS_NONE,
                           vif_bus_current(VIF_OWNER_LINK, VIF_BUS_NONE));
     TEST_ASSERT_EQUAL_INT(VIF_BUS_CAN,
@@ -1584,12 +1584,12 @@ TEST(tx_wait_and_submit_refuse_an_owner_without_the_claim) {
     bus_msg_tx(&tx, payload, sizeof(payload), 0x7DF);
     vif_bus_open(VIF_OWNER_LINK, VIF_BUS_CAN, &can500);
 
-    TEST_ASSERT_EQUAL_INT(VIF_ERR_NO_CLAIM,
-                          vif_bus_submit(VIF_OWNER_SHELL, VIF_BUS_CAN, &tx, 0,
-                                         0));
-    TEST_ASSERT_EQUAL_INT(VIF_ERR_NO_CLAIM,
-                          vif_bus_submit(VIF_OWNER_LINK, VIF_BUS_NONE, &tx, 0,
-                                         0));
+    TEST_ASSERT_EQUAL_INT(
+        VIF_ERR_NO_CLAIM,
+        vif_bus_submit(VIF_OWNER_SHELL, VIF_BUS_CAN, &tx, 0, 0));
+    TEST_ASSERT_EQUAL_INT(
+        VIF_ERR_NO_CLAIM,
+        vif_bus_submit(VIF_OWNER_LINK, VIF_BUS_NONE, &tx, 0, 0));
     TEST_ASSERT_EQUAL_INT(VIF_ERR_NO_CLAIM,
                           vif_bus_tx_wait(VIF_OWNER_SHELL, VIF_BUS_CAN));
     TEST_ASSERT_EQUAL_INT(0, fake_can_sent_count());
@@ -1603,8 +1603,8 @@ TEST(a_submitted_frame_goes_out_when_its_worker_is_waited_on) {
     vif_bus_open(VIF_OWNER_LINK, VIF_BUS_CAN, &can500);
     bus_msg_tx(&tx, payload, sizeof(payload), 0x7DF);
 
-    TEST_ASSERT_EQUAL_INT(0, vif_bus_submit(VIF_OWNER_LINK, VIF_BUS_CAN, &tx, 0,
-                                            0));
+    TEST_ASSERT_EQUAL_INT(
+        0, vif_bus_submit(VIF_OWNER_LINK, VIF_BUS_CAN, &tx, 0, 0));
     TEST_ASSERT_EQUAL_INT(0, vif_bus_tx_wait(VIF_OWNER_LINK, VIF_BUS_CAN));
 
     TEST_ASSERT_EQUAL_INT(1, fake_can_sent_count());
@@ -1622,8 +1622,8 @@ TEST(a_transmit_in_flight_holds_up_parameter_and_ioctl_calls) {
     TEST_ASSERT_EQUAL_INT(ESP_OK,
                           vif_bus_open(VIF_OWNER_LINK, VIF_BUS_KLINE, NULL));
     bus_msg_tx(&tx, request, sizeof(request), 0);
-    TEST_ASSERT_EQUAL_INT(0, vif_bus_submit(VIF_OWNER_LINK, VIF_BUS_KLINE, &tx,
-                                            0, 0));
+    TEST_ASSERT_EQUAL_INT(
+        0, vif_bus_submit(VIF_OWNER_LINK, VIF_BUS_KLINE, &tx, 0, 0));
 
     /* The transmit has not gone out yet, so nothing may be changed under it. */
     fake_bus_tx_hold(true);
@@ -1693,9 +1693,9 @@ TEST(a_receive_with_no_room_is_refused_and_leaves_the_frame_queued) {
 TEST(a_bus_without_a_set_param_op_says_unsupported) {
     vif_bus_open(VIF_OWNER_LINK, VIF_BUS_CAN, &can500);
 
-    TEST_ASSERT_EQUAL_INT(BUS_ERR_UNSUPPORTED,
-                          vif_bus_param_set(VIF_OWNER_LINK, VIF_BUS_CAN,
-                                            BUS_P_DATA_RATE, 9600));
+    TEST_ASSERT_EQUAL_INT(
+        BUS_ERR_UNSUPPORTED,
+        vif_bus_param_set(VIF_OWNER_LINK, VIF_BUS_CAN, BUS_P_DATA_RATE, 9600));
 }
 
 TEST(the_link_reads_nothing_while_it_has_no_transport) {
@@ -1721,7 +1721,8 @@ TEST(a_bus_without_stats_ops_reports_unsupported) {
 
     TEST_ASSERT_EQUAL_INT(BUS_ERR_UNSUPPORTED,
                           vif_bus_stats(VIF_BUS_CAN, &stats));
-    TEST_ASSERT_EQUAL_INT(BUS_ERR_UNSUPPORTED, vif_bus_reset_stats(VIF_BUS_CAN));
+    TEST_ASSERT_EQUAL_INT(BUS_ERR_UNSUPPORTED,
+                          vif_bus_reset_stats(VIF_BUS_CAN));
 }
 
 TEST(stats_are_read_and_cleared_per_bus) {
@@ -1731,7 +1732,8 @@ TEST(stats_are_read_and_cleared_per_bus) {
 
     vif_bus_open(VIF_OWNER_LINK, VIF_BUS_KLINE, NULL);
     bus_msg_tx(&tx, payload, sizeof(payload), 0);
-    TEST_ASSERT_EQUAL_INT(0, vif_bus_send(VIF_OWNER_LINK, VIF_BUS_KLINE, &tx, 0));
+    TEST_ASSERT_EQUAL_INT(0,
+                          vif_bus_send(VIF_OWNER_LINK, VIF_BUS_KLINE, &tx, 0));
 
     memset(&stats, 0xFF, sizeof(stats));
     TEST_ASSERT_EQUAL_INT(0, vif_bus_stats(VIF_BUS_KLINE, &stats));
@@ -1767,9 +1769,8 @@ TEST(a_second_owner_cannot_ground_pin_15_while_the_first_holds_it) {
 TEST(pin_and_calibration_calls_from_an_out_of_range_owner_are_refused) {
     vif_owner_t bad = (vif_owner_t)VIF_OWNER_COUNT;
 
-    TEST_ASSERT_EQUAL_INT(
-        ESP_ERR_INVALID_ARG,
-        vif_pin_set(bad, OBD_PIN_HS, VIF_PIN_VOLTAGE, 12000));
+    TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG,
+                          vif_pin_set(bad, OBD_PIN_HS, VIF_PIN_VOLTAGE, 12000));
     TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG, vif_pin_release_all(bad));
     TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_ARG, vif_calibrate_hs(bad));
 
@@ -1881,7 +1882,7 @@ static const char *printed_debug_info(void) {
     return text;
 }
 
-/** @brief One owner row of the table, in the layout vif_print_debug_info uses. */
+/** @brief One owner row, in the layout vif_print_debug_info uses. */
 static void format_owner_row(char *dst, size_t cap, const char *owner,
                              const char *buses, int hs, int ls) {
     snprintf(dst, cap, "  %-8s %-20s %-4d %-4d\n", owner, buses, hs, ls);
@@ -1977,4 +1978,3 @@ TEST(a_full_front_end_table_refuses_another_entry) {
     TEST_ASSERT_NULL(vif_frontend_find("cov_extra"));
     TEST_ASSERT_NULL(vif_frontend_at(VIF_MAX_FRONTENDS));
 }
-

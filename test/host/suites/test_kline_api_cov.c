@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-#include "driver_rtos.h"
 #include "driver/gpio.h"
+#include "driver_rtos.h"
 #include "fake_clock.h"
 
 /* sync_capture_start() arms the RX edge capture with gpio_intr_enable(). The
@@ -1328,9 +1328,8 @@ TEST(unrecognised_uart_event_changes_no_counter_or_flag) {
     uart_event_t event = {.type = (int)UART_DATA + 1};
     uart_event(&event);
     TEST_ASSERT_EQUAL_INT(0, g.pending_status);
-    TEST_ASSERT_EQUAL_INT(0,
-                          g.stats.rx_break + g.stats.rx_frame_err +
-                              g.stats.rx_overrun);
+    TEST_ASSERT_EQUAL_INT(0, g.stats.rx_break + g.stats.rx_frame_err +
+                                 g.stats.rx_overrun);
 }
 
 /* ------------------------------------------------------------------ *
@@ -1562,8 +1561,8 @@ TEST(controlled_transmission_is_marked_started_and_ended) {
     bus_tx_prepare(&control, 0);
     bus_msg_t msg;
     bus_msg_tx(&msg, current_request, sizeof(current_request), 0);
-    TEST_ASSERT_EQUAL_INT(0, kline_tx_controlled(&msg, BUS_TX_NO_CHECKSUM,
-                                                 &control));
+    TEST_ASSERT_EQUAL_INT(
+        0, kline_tx_controlled(&msg, BUS_TX_NO_CHECKSUM, &control));
     TEST_ASSERT_TRUE(control.ended);
     TEST_ASSERT_TRUE(control.started_us <= control.ended_us);
     TEST_ASSERT_EQUAL_INT(sizeof(current_request), init_test_sent_len);
@@ -1593,7 +1592,7 @@ TEST(kline_parameters_round_trip_and_reject_out_of_range_values) {
     }
 
     static const bus_param_t flags[] = {
-        BUS_P_LOOPBACK, BUS_P_CHECKSUM_RX, BUS_P_CHECKSUM_TX,
+        BUS_P_LOOPBACK,       BUS_P_CHECKSUM_RX,          BUS_P_CHECKSUM_TX,
         BUS_P_PERIODIC_QUIET, BUS_P_TIMING_FROM_KEYBYTES,
     };
     for (size_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
@@ -1605,7 +1604,8 @@ TEST(kline_parameters_round_trip_and_reject_out_of_range_values) {
         TEST_ASSERT_EQUAL_INT(0, value);
     }
 
-    TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG, kline_set_param(BUS_P_DATA_RATE, 1199));
+    TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG,
+                          kline_set_param(BUS_P_DATA_RATE, 1199));
     TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG,
                           kline_set_param(BUS_P_DATA_RATE, 15626));
     TEST_ASSERT_EQUAL_INT(0, kline_set_param(BUS_P_DATA_RATE, 9600));
@@ -1615,13 +1615,12 @@ TEST(kline_parameters_round_trip_and_reject_out_of_range_values) {
     TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG, kline_set_param(BUS_P_P1_MAX, 0));
     TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG, kline_set_param(BUS_P_PARITY, 3));
     TEST_ASSERT_EQUAL_INT(0, kline_set_param(BUS_P_PARITY, BUS_PARITY_EVEN));
-    TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG,
-                          kline_set_param(BUS_P_DATA_BITS, 2));
-    TEST_ASSERT_EQUAL_INT(0,
-                          kline_set_param(BUS_P_DATA_BITS, BUS_DATA_BITS_7));
+    TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG, kline_set_param(BUS_P_DATA_BITS, 2));
+    TEST_ASSERT_EQUAL_INT(0, kline_set_param(BUS_P_DATA_BITS, BUS_DATA_BITS_7));
     TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG,
                           kline_set_param(BUS_P_FIVE_BAUD_MOD, 4));
-    TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG, kline_set_param(BUS_P_TX_RETRIES, 9));
+    TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG,
+                          kline_set_param(BUS_P_TX_RETRIES, 9));
     TEST_ASSERT_EQUAL_INT(0, kline_set_param(BUS_P_TX_RETRIES, 8));
     TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG,
                           kline_set_param(BUS_P_KLINE_FRAME_MODE, 3));
@@ -1638,7 +1637,8 @@ TEST(kline_parameters_round_trip_and_reject_out_of_range_values) {
      * rejected rather than silently kept. */
     uart_baud_calls = 0;
     uart_baud_fail_at = 1;
-    TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG, kline_set_param(BUS_P_DATA_RATE, 4800));
+    TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG,
+                          kline_set_param(BUS_P_DATA_RATE, 4800));
     uart_baud_fail_at = 0;
 
     /* A queued initialisation keeps the L-line setting until it has run. */
@@ -1760,7 +1760,7 @@ TEST(worker_listens_until_stopped_when_no_link_is_up) {
 }
 
 /* The command is refused before anything is written, and a queued data event
- * then wakes the idle worker, whose read stops it at the end of the deadline. */
+ * then wakes the idle worker, whose read stops it when the deadline ends. */
 TEST(idle_worker_wakes_on_a_data_event_and_exits_once_stopped) {
     TEST_ASSERT_EQUAL_INT(ESP_OK, kline_open(NULL));
     uart_write_fail = true;
@@ -1951,8 +1951,8 @@ TEST(five_baud_init_reads_sync_key_bytes_and_inverted_address) {
 
 TEST(five_baud_inverted_key_byte_mode_sends_one_byte) {
     open_five_baud();
-    TEST_ASSERT_EQUAL_INT(0, kline_set_param(BUS_P_FIVE_BAUD_MOD,
-                                             BUS_FIVE_BAUD_INV_KB2));
+    TEST_ASSERT_EQUAL_INT(
+        0, kline_set_param(BUS_P_FIVE_BAUD_MOD, BUS_FIVE_BAUD_INV_KB2));
     arm_sync_train(2000, 96, 10);
     ecu_bytes[0] = 0x08;
     ecu_bytes[1] = 0x08;
@@ -1967,8 +1967,8 @@ TEST(five_baud_inverted_key_byte_mode_sends_one_byte) {
 
 TEST(five_baud_9141_mode_stops_after_the_key_bytes) {
     open_five_baud();
-    TEST_ASSERT_EQUAL_INT(0, kline_set_param(BUS_P_FIVE_BAUD_MOD,
-                                             BUS_FIVE_BAUD_9141_STD));
+    TEST_ASSERT_EQUAL_INT(
+        0, kline_set_param(BUS_P_FIVE_BAUD_MOD, BUS_FIVE_BAUD_9141_STD));
     arm_sync_train(2000, 96, 10);
     ecu_bytes[0] = 0x08;
     ecu_bytes[1] = 0x08;
@@ -1982,8 +1982,8 @@ TEST(five_baud_9141_mode_stops_after_the_key_bytes) {
 
 TEST(five_baud_inverted_address_mode_reads_without_sending) {
     open_five_baud();
-    TEST_ASSERT_EQUAL_INT(0, kline_set_param(BUS_P_FIVE_BAUD_MOD,
-                                             BUS_FIVE_BAUD_INV_ADDR));
+    TEST_ASSERT_EQUAL_INT(
+        0, kline_set_param(BUS_P_FIVE_BAUD_MOD, BUS_FIVE_BAUD_INV_ADDR));
     arm_sync_train(2000, 96, 10);
     ecu_bytes[0] = 0x08;
     ecu_bytes[1] = 0x08;

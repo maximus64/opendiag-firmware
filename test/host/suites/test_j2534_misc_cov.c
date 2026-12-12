@@ -1537,7 +1537,8 @@ TEST(repeat_start_rejects_unknown_channel_null_setup_and_protocol_mismatch) {
     TEST_ASSERT_EQUAL_INT(J2534_CHANNEL,
                           j2534_core_repeat_start(123, &setup, &id));
     TEST_ASSERT_EQUAL_INT(J2534_VALUE, j2534_core_repeat_start(k, NULL, &id));
-    TEST_ASSERT_EQUAL_INT(J2534_VALUE, j2534_core_repeat_start(k, &setup, NULL));
+    TEST_ASSERT_EQUAL_INT(J2534_VALUE,
+                          j2534_core_repeat_start(k, &setup, NULL));
     setup.mask.protocol = J2534_CAN;
     TEST_ASSERT_EQUAL_INT(J2534_MSG_PROTOCOL,
                           j2534_core_repeat_start(k, &setup, &id));
@@ -1564,7 +1565,8 @@ TEST(repeat_start_rejects_flags_the_channel_cannot_match) {
     setup = repeat_setup(J2534_ISOTP, 0);
     memcpy(setup.message.data, "\0\0\x07\xe0\x01", 5);
     setup.mask.flags = setup.pattern.flags = J2534_ADDR;
-    TEST_ASSERT_EQUAL_INT(J2534_FLAGS, j2534_core_repeat_start(lg, &setup, &id));
+    TEST_ASSERT_EQUAL_INT(J2534_FLAGS,
+                          j2534_core_repeat_start(lg, &setup, &id));
     TEST_ASSERT_EQUAL_INT(0, id);
 }
 
@@ -1659,8 +1661,8 @@ TEST(select_reports_only_readable_live_channels_and_rejects_bad_requests) {
     uint32_t k = hds_channel(false);
     filter(can, 1, 0, 0);
     command(opendiag_Request_select_tag);
-    req.command.select = (opendiag_Select){.type = 2, .channels_count = 1,
-                                           .channels = {can}};
+    req.command.select =
+        (opendiag_Select){.type = 2, .channels_count = 1, .channels = {can}};
     TEST_ASSERT_EQUAL_INT(J2534_SELECT, call());
     req.command.select.type = 1;
     req.command.select.channels[0] = 123;
@@ -1668,8 +1670,8 @@ TEST(select_reports_only_readable_live_channels_and_rejects_bad_requests) {
     static const uint8_t d[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     fake_can_stage_stale(0x7e8, 8, d);
     j2534_core_poll();
-    req.command.select = (opendiag_Select){.type = 1, .channels_count = 2,
-                                           .channels = {k, can}};
+    req.command.select =
+        (opendiag_Select){.type = 1, .channels_count = 2, .channels = {k, can}};
     TEST_ASSERT_EQUAL_INT(0, call());
     TEST_ASSERT_EQUAL_INT(1, res.channels_count);
     TEST_ASSERT_EQUAL_INT(can, res.channels[0]);
@@ -1829,8 +1831,8 @@ TEST(fast_init_waits_for_a_held_transmit_and_reports_timeout) {
 
 TEST(read_voltage_ioctls_check_device_connector_pin_and_data) {
     command(opendiag_Request_ioctl_tag);
-    req.command.ioctl = (opendiag_Ioctl){.target = dev + 1, .id = 3,
-                                         .connector = 1, .pin = 16};
+    req.command.ioctl =
+        (opendiag_Ioctl){.target = dev + 1, .id = 3, .connector = 1, .pin = 16};
     TEST_ASSERT_EQUAL_INT(J2534_DEVICE, call());
     req.command.ioctl.target = dev;
     req.command.ioctl.data.size = 1;
@@ -1844,15 +1846,16 @@ TEST(read_voltage_ioctls_check_device_connector_pin_and_data) {
     req.command.ioctl.connector = 1;
     req.command.ioctl.pin = 15;
     TEST_ASSERT_EQUAL_INT(J2534_PIN, call());
-    req.command.ioctl = (opendiag_Ioctl){.target = dev, .id = 14, .connector = 1};
+    req.command.ioctl =
+        (opendiag_Ioctl){.target = dev, .id = 14, .connector = 1};
     TEST_ASSERT_EQUAL_INT(J2534_PIN, call());
 }
 
 TEST(read_vbatt_reports_the_battery_reading) {
     fake_board_set_vbatt_mv(12345);
     command(opendiag_Request_ioctl_tag);
-    req.command.ioctl = (opendiag_Ioctl){.target = dev, .id = 3,
-                                         .connector = 1, .pin = 16};
+    req.command.ioctl =
+        (opendiag_Ioctl){.target = dev, .id = 3, .connector = 1, .pin = 16};
     TEST_ASSERT_EQUAL_INT(0, call());
     TEST_ASSERT_EQUAL_INT(12345, res.millivolts);
     fake_board_set_vbatt_mv(12600);
@@ -1861,8 +1864,8 @@ TEST(read_vbatt_reports_the_battery_reading) {
 TEST(read_voltage_without_a_reading_fails) {
     fake_board_set_vbatt_mv(-1);
     command(opendiag_Request_ioctl_tag);
-    req.command.ioctl = (opendiag_Ioctl){.target = dev, .id = 3,
-                                         .connector = 1, .pin = 16};
+    req.command.ioctl =
+        (opendiag_Ioctl){.target = dev, .id = 3, .connector = 1, .pin = 16};
     TEST_ASSERT_EQUAL_INT(J2534_FAILED, call());
     fake_board_set_vbatt_mv(12600);
 }
@@ -1890,15 +1893,15 @@ TEST(programming_voltage_pin_interlocks_and_shell_owned_pins) {
     TEST_ASSERT_EQUAL_INT(0, call());
     req.command.voltage.millivolts = UINT32_MAX;
     TEST_ASSERT_EQUAL_INT(0, call());
-    TEST_ASSERT_EQUAL_INT(ESP_OK, vif_pin_set(VIF_OWNER_SHELL, 13,
-                                              VIF_PIN_VOLTAGE, 12000));
+    TEST_ASSERT_EQUAL_INT(
+        ESP_OK, vif_pin_set(VIF_OWNER_SHELL, 13, VIF_PIN_VOLTAGE, 12000));
     req.command.voltage.pin = 13;
     req.command.voltage.millivolts = 12000;
     TEST_ASSERT_EQUAL_INT(J2534_PIN_IN_USE, call());
     req.command.voltage.millivolts = UINT32_MAX;
     TEST_ASSERT_EQUAL_INT(J2534_PIN_IN_USE, call());
-    TEST_ASSERT_EQUAL_INT(ESP_OK, vif_pin_set(VIF_OWNER_SHELL, 13,
-                                              VIF_PIN_OFF, 0));
+    TEST_ASSERT_EQUAL_INT(ESP_OK,
+                          vif_pin_set(VIF_OWNER_SHELL, 13, VIF_PIN_OFF, 0));
 }
 
 TEST(version_and_last_error_text_are_bound_to_the_device_and_last_failure) {

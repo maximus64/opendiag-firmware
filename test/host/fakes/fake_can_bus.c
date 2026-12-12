@@ -24,7 +24,7 @@ typedef struct {
     uint64_t ready_ms;
     uint32_t timestamp_us;
     uint32_t status; /* BUS_RX_* flags reported with the frame */
-    int release_at; /* Transmit count that frees this frame */
+    int release_at;  /* Transmit count that frees this frame */
 } staged_t;
 
 static struct {
@@ -56,9 +56,7 @@ static struct {
     int sent_total; /* Includes transmits past the log's end */
 } g;
 
-void fake_can_stage_overflow(void) {
-    g.overflow_next = true;
-}
+void fake_can_stage_overflow(void) { g.overflow_next = true; }
 
 void fake_can_reset(void) {
     memset(&g, 0, sizeof(g));

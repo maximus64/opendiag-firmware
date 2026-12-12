@@ -189,7 +189,7 @@ TEST(submit_refuses_bad_messages_and_queues_nothing) {
     TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG,
                           bus_tx_worker_submit(worker, &message, 0, 0));
 
-    /* None of that took the slot: nothing is pending and a good one is taken. */
+    /* None of that took the slot: nothing is pending, a good one is taken. */
     bus_tx_result_t result = {.status = 77};
     TEST_ASSERT_FALSE(bus_tx_worker_poll(worker, &result));
     TEST_ASSERT_EQUAL_INT(77, result.status);
@@ -358,8 +358,8 @@ TEST(train_submit_is_refused_without_driver_support_or_while_stopping) {
     bus_msg_tx(&message, data, sizeof(data), 0);
     worker = bus_tx_worker_create(&plain_ops);
     TEST_ASSERT_NOT_NULL(worker);
-    TEST_ASSERT_EQUAL_INT(BUS_ERR_UNSUPPORTED,
-                          bus_tx_worker_submit_train(worker, &message, 1, 0, 0));
+    int rc = bus_tx_worker_submit_train(worker, &message, 1, 0, 0);
+    TEST_ASSERT_EQUAL_INT(BUS_ERR_UNSUPPORTED, rc);
     driver_exit_on_wait = true;
     TEST_ASSERT_EQUAL_INT(ESP_OK, bus_tx_worker_close(worker));
     worker = NULL;
@@ -368,8 +368,8 @@ TEST(train_submit_is_refused_without_driver_support_or_while_stopping) {
     worker = bus_tx_worker_create(&train_ops);
     TEST_ASSERT_NOT_NULL(worker);
     __atomic_store_n(&worker->stopping, true, __ATOMIC_RELEASE);
-    TEST_ASSERT_EQUAL_INT(BUS_ERR_NOT_READY,
-                          bus_tx_worker_submit_train(worker, &message, 1, 0, 0));
+    rc = bus_tx_worker_submit_train(worker, &message, 1, 0, 0);
+    TEST_ASSERT_EQUAL_INT(BUS_ERR_NOT_READY, rc);
 }
 
 /* ------------------------------------------------------------------ *

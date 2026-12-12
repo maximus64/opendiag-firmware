@@ -35,12 +35,12 @@
 #include "driver/gpio.h"
 #include "driver/uart.h"
 
+#include "board_features.h"
 #include "bus.h"
 #include "bus_tx.h"
 #include "kline.h"
 #include "pinout.h"
 #include "utility.h"
-#include "board_features.h"
 #if OPENDIAG_HAS_KLINE
 
 /* The claim holder's ear on this bus; see bus_listener_t. */
@@ -1961,13 +1961,14 @@ static esp_err_t kline_open(const bus_cfg_t *cfg) {
     xSemaphoreGive(g.api_lock);
     return ESP_OK;
 
-fail: {
-    esp_err_t cleanup = kline_release();
-    if (cleanup != ESP_OK) {
-        ESP_LOGE(TAG, "startup cleanup incomplete: %s",
-                 esp_err_to_name(cleanup));
+fail:
+    {
+        esp_err_t cleanup = kline_release();
+        if (cleanup != ESP_OK) {
+            ESP_LOGE(TAG, "startup cleanup incomplete: %s",
+                     esp_err_to_name(cleanup));
+        }
     }
-}
     xSemaphoreGive(g.api_lock);
     return err;
 }

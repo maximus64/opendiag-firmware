@@ -150,9 +150,12 @@ esp_err_t twai_node_get_info(twai_node_handle_t node,
     CALL(GET_INFO);
     if (status) {
         memset(status, 0, sizeof(*status));
-        status->state = state_override ? state_value
-                        : node_enabled && !forced_bus_off ? TWAI_ERROR_ACTIVE
-                                                          : TWAI_ERROR_BUS_OFF;
+        if (state_override)
+            status->state = state_value;
+        else if (node_enabled && !forced_bus_off)
+            status->state = TWAI_ERROR_ACTIVE;
+        else
+            status->state = TWAI_ERROR_BUS_OFF;
     }
     if (record)
         memset(record, 0, sizeof(*record));
@@ -590,8 +593,8 @@ TEST(
 }
 TEST(an_extended_identifier_goes_out_with_its_ide_bit_set) {
     TEST_ASSERT_EQUAL_INT(ESP_OK, can_bus_setup(500000));
-    struct can_frame frame = {.id = 0x1234567U | CAN_EFF_FLAG, .dlc = 2,
-                              .data = {0xAA, 0x55}};
+    struct can_frame frame = {
+        .id = 0x1234567U | CAN_EFF_FLAG, .dlc = 2, .data = {0xAA, 0x55}};
     TEST_ASSERT_EQUAL_INT(0, can_send(&frame));
     TEST_ASSERT_EQUAL_INT(1, pending_count);
     TEST_ASSERT_EQUAL_INT(1, pending_tx[0]->header.ide);
@@ -795,9 +798,9 @@ TEST(bus_off_and_recovery_edges_wake_the_worker_and_other_changes_do_not) {
 }
 
 TEST(bus_on_refuses_requests_it_does_not_handle) {
-    TEST_ASSERT_EQUAL_INT(BUS_ERR_UNSUPPORTED,
-                          can_bus_ops.ioctl(BUS_IOCTL_CLEAR_TX_QUEUE, NULL,
-                                            NULL));
+    TEST_ASSERT_EQUAL_INT(
+        BUS_ERR_UNSUPPORTED,
+        can_bus_ops.ioctl(BUS_IOCTL_CLEAR_TX_QUEUE, NULL, NULL));
 }
 
 TEST(bus_on_before_the_bus_is_open_is_not_ready) {
@@ -880,9 +883,9 @@ TEST(a_train_of_no_frames_or_too_many_is_refused_before_admission) {
     TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG,
                           can_bus_ops.send_train(msgs, 0, NULL, &train));
     TEST_ASSERT_EQUAL_INT(0, train.sent);
-    TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG,
-                          can_bus_ops.send_train(msgs, BUS_TX_TRAIN_MAX + 1,
-                                                 NULL, &train));
+    TEST_ASSERT_EQUAL_INT(
+        BUS_ERR_BAD_ARG,
+        can_bus_ops.send_train(msgs, BUS_TX_TRAIN_MAX + 1, NULL, &train));
     TEST_ASSERT_EQUAL_INT(0, calls[TRANSMIT]);
 }
 

@@ -1370,16 +1370,14 @@ TEST(a_request_longer_than_the_rpc_buffer_is_refused_before_execution) {
     const unsigned op = opendiag_Request_capabilities_tag - 1;
 
     while (offset < total) {
-        unsigned n = total - offset < J2534_FRAGMENT_MAX
-                         ? total - offset
-                         : J2534_FRAGMENT_MAX;
+        unsigned n = total - offset < J2534_FRAGMENT_MAX ? total - offset
+                                                         : J2534_FRAGMENT_MAX;
         size_t len = wc_frame(f, 1, op, 1, 77, offset, data, n);
         fake_port_reset();
         j2534_frontend.feed(f, len);
         TEST_ASSERT_EQUAL_INT(20, fake_port_len(0));
         TEST_ASSERT_EQUAL_INT(0x84, wc_port()[6]);
-        TEST_ASSERT_EQUAL_INT(offset + n,
-                              wc_port()[12] | (wc_port()[13] << 8));
+        TEST_ASSERT_EQUAL_INT(offset + n, wc_port()[12] | (wc_port()[13] << 8));
         offset += n;
     }
 

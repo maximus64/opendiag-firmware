@@ -388,8 +388,7 @@ TEST(a_receive_buffer_the_heap_cannot_give_takes_no_slot) {
 TEST(an_uninitialised_table_refuses_io_and_keeps_what_was_received) {
     uint8_t buf[8] = {0};
 
-    TEST_ASSERT_EQUAL_INT(ESP_OK,
-                          comm_port_rx(P0, (const uint8_t *)"ABC", 3));
+    TEST_ASSERT_EQUAL_INT(ESP_OK, comm_port_rx(P0, (const uint8_t *)"ABC", 3));
 
     g_comm.initialized = false;
     TEST_ASSERT_EQUAL_INT(ESP_ERR_INVALID_STATE,
@@ -433,8 +432,7 @@ TEST(a_receive_needs_data_and_at_least_one_byte) {
 TEST(a_read_with_no_buffer_or_no_room_takes_nothing) {
     uint8_t buf[8] = {0};
 
-    TEST_ASSERT_EQUAL_INT(ESP_OK,
-                          comm_port_rx(P0, (const uint8_t *)"ABC", 3));
+    TEST_ASSERT_EQUAL_INT(ESP_OK, comm_port_rx(P0, (const uint8_t *)"ABC", 3));
 
     TEST_ASSERT_EQUAL_INT(0, (int)comm_port_read(P0, NULL, sizeof(buf), 0));
     TEST_ASSERT_EQUAL_INT(0, (int)comm_port_read(P0, buf, 0, 0));
@@ -445,8 +443,7 @@ TEST(a_read_with_no_buffer_or_no_room_takes_nothing) {
 TEST(client_gone_on_an_unknown_port_touches_nothing) {
     uint8_t buf[8] = {0};
 
-    TEST_ASSERT_EQUAL_INT(ESP_OK,
-                          comm_port_rx(P0, (const uint8_t *)"ABC", 3));
+    TEST_ASSERT_EQUAL_INT(ESP_OK, comm_port_rx(P0, (const uint8_t *)"ABC", 3));
 
     comm_port_client_gone(COMM_INVALID_PORT_ID);
     comm_port_client_gone(COMM_MAX_PORTS - 1); /* a slot nobody registered */
@@ -487,8 +484,7 @@ TEST(a_write_larger_than_the_fifo_goes_out_whole) {
      * between them, so the whole twelve bytes go out. */
     fake_port_set_write_limit(0, 4);
 
-    TEST_ASSERT_EQUAL_INT(ESP_OK,
-                          comm_port_write(P0, "ABCDEFGHIJKL", 12));
+    TEST_ASSERT_EQUAL_INT(ESP_OK, comm_port_write(P0, "ABCDEFGHIJKL", 12));
 
     TEST_ASSERT_EQUAL_STRING("ABCDEFGHIJKL", fake_port_text(0));
     TEST_ASSERT_EQUAL_INT(2, fake_port_flush_count(0));
@@ -511,8 +507,7 @@ TEST(debug_info_reports_each_port_and_leaves_empty_slots_out) {
     TEST_ASSERT_EQUAL_INT(ESP_OK,
                           comm_port_rx(P0, (const uint8_t *)"0100\r", 5));
     comm_port_client_gone(P0); /* 5 bytes discarded, port muted */
-    TEST_ASSERT_EQUAL_INT(ESP_OK,
-                          comm_port_rx(P1, (const uint8_t *)"ABC", 3));
+    TEST_ASSERT_EQUAL_INT(ESP_OK, comm_port_rx(P1, (const uint8_t *)"ABC", 3));
     fake_port_set_connected(1, false);
 
     capture_begin();
@@ -520,12 +515,12 @@ TEST(debug_info_reports_each_port_and_leaves_empty_slots_out) {
     const char *out = capture_end();
 
     TEST_ASSERT_NOT_NULL(strstr(out, "Ports:\n"));
-    TEST_ASSERT_NOT_NULL(strstr(
-        out, "[0] FAKE0    connected:yes  muted:yes  rx_dropped:0 "
-             "rx_discarded:5 backlog:0\n"));
-    TEST_ASSERT_NOT_NULL(strstr(
-        out, "[1] FAKE1    connected:no   muted:no   rx_dropped:0 "
-             "rx_discarded:0 backlog:3\n"));
+    TEST_ASSERT_NOT_NULL(
+        strstr(out, "[0] FAKE0    connected:yes  muted:yes  rx_dropped:0 "
+                    "rx_discarded:5 backlog:0\n"));
+    TEST_ASSERT_NOT_NULL(
+        strstr(out, "[1] FAKE1    connected:no   muted:no   rx_dropped:0 "
+                    "rx_discarded:0 backlog:3\n"));
     /* The two slots nobody registered are not listed. */
     TEST_ASSERT_NULL(strstr(out, "[2]"));
     TEST_ASSERT_NULL(strstr(out, "[3]"));
@@ -543,9 +538,9 @@ TEST(the_ble_port_also_reports_its_link_counters) {
     const char *out = capture_end();
 
     /* No is_connected in its ops, so it is always shown as attached. */
-    TEST_ASSERT_NOT_NULL(strstr(
-        out, "[2] BLE      connected:yes  muted:no   rx_dropped:0 "
-             "rx_discarded:0 backlog:0\n"));
+    TEST_ASSERT_NOT_NULL(
+        strstr(out, "[2] BLE      connected:yes  muted:no   rx_dropped:0 "
+                    "rx_discarded:0 backlog:0\n"));
     TEST_ASSERT_NOT_NULL(strstr(out, "notify_dropped:0 notify_retries:0\n"));
     TEST_ASSERT_NOT_NULL(strstr(out, "rx_bytes:0 widest_write:0 refused:0\n"));
 }

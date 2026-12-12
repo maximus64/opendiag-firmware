@@ -353,7 +353,7 @@ TEST(an_overrun_is_reported_by_f_until_the_channel_reopens) {
 }
 
 TEST(a_crlf_line_end_does_not_break_the_next_command) {
-    /* The LF after the CR is an empty line, not the start of the next command. */
+    /* The LF after the CR is an empty line, not the next command's start. */
     TEST_ASSERT_EQUAL_STRING(SLCAN_ACK "F00" SLCAN_ACK, slcan_ask("O\r\nF\r"));
 }
 

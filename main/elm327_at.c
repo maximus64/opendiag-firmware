@@ -11,6 +11,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "ble_uart.h"
+#include "board_features.h"
 #include "can_xfer.h"
 #include "common.h"
 #include "isotp.h"
@@ -20,7 +21,6 @@
 #include "sdkconfig.h"
 #include "timer.h"
 #include "utility.h"
-#include "board_features.h"
 #include "vif.h"
 
 /** Response bytes held between flushes. Sized for the longest single reply a
@@ -1193,7 +1193,7 @@ static void elm327_at_command_handler(elm327_ctx_t *e, const char *cmd) {
         snprintf(voltstr, sizeof(voltstr), "%0.1fV\r", volt);
         elm327_send_string(e, voltstr);
 #else
-        /* No battery sense on this board: refuse rather than report a voltage. */
+        /* No battery sense on this board: refuse, never guess a voltage. */
         elm327_send_string(e, "?\r");
 #endif
     } else if (strncmp(cmd, "PROGV", 5) == 0) {

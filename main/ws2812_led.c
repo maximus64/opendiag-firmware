@@ -5,9 +5,9 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "board_features.h"
 #include "driver/spi_master.h"
 #include "pinout.h"
-#include "board_features.h"
 
 #if OPENDIAG_HAS_WS2812_LED
 
@@ -198,7 +198,7 @@ void ws2812_led_set_state(led_state_t new_state) {
 
 #else /* OPENDIAG_HAS_WS2812_LED */
 
-/* This board has no WS2812 LED: deliberate no-ops, no GPIO or peripheral use. */
+/* No WS2812 LED on this board: deliberate no-ops, no GPIO or peripheral use. */
 void ws2812_led_init(void) {}
 
 void ws2812_led_set_state(led_state_t new_state) { (void)new_state; }

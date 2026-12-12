@@ -10,11 +10,11 @@
 #include "esp_adc/adc_oneshot.h"
 #include "esp_ipc.h"
 #include "esp_log.h"
+#include "board_features.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "nvs_flash.h"
 #include "pinout.h"
-#include "board_features.h"
 #include "shell.h"
 
 #define TAG "board"
@@ -535,13 +535,9 @@ void board_set_hs_state(enum hs_pin pin, int state) {
 #else
 /* No high side drivers on this board. Nothing is driven: a caller that asks
  * for one is refused before it gets here (see vif_pin_set). */
-void board_set_hs_boost_en(int state) {
-    (void)state;
-}
+void board_set_hs_boost_en(int state) { (void)state; }
 
-void board_set_hs_voltage(uint32_t millivolt) {
-    (void)millivolt;
-}
+void board_set_hs_voltage(uint32_t millivolt) { (void)millivolt; }
 
 void board_set_hs_state(enum hs_pin pin, int state) {
     (void)pin;

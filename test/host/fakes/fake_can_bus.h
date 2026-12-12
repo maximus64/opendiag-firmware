@@ -48,7 +48,7 @@ void fake_can_stage_stale(uint32_t id, uint8_t dlc, const uint8_t *data);
 void fake_can_stage_stale_status(uint32_t id, uint8_t dlc, const uint8_t *data,
                                  uint32_t status);
 
-/** The next frame received reports BUS_RX_BUFFER_OVERFLOW, as after a lost burst. */
+/** The next frame reports BUS_RX_BUFFER_OVERFLOW, as after a lost burst. */
 void fake_can_stage_overflow(void);
 
 /* --- Inspecting the driver's lifecycle --- */

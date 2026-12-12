@@ -680,7 +680,8 @@ TEST(a_sync_span_below_one_microsecond_per_interval_names_no_rate) {
 TEST(each_variant_has_its_name_and_anything_else_is_unknown) {
     TEST_ASSERT_EQUAL_STRING("ISO 9141-2",
                              kline_variant_name(KLINE_VARIANT_ISO9141));
-    TEST_ASSERT_EQUAL_STRING("ISO 14230-4", kline_variant_name(KLINE_VARIANT_KWP));
+    TEST_ASSERT_EQUAL_STRING("ISO 14230-4",
+                             kline_variant_name(KLINE_VARIANT_KWP));
     TEST_ASSERT_EQUAL_STRING("unknown",
                              kline_variant_name(KLINE_VARIANT_UNKNOWN));
     TEST_ASSERT_EQUAL_STRING("unknown",

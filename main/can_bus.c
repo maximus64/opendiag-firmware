@@ -12,11 +12,11 @@
 #include "esp_timer.h"
 #include "esp_twai.h"
 #include "esp_twai_onchip.h"
+#include "board_features.h"
 #include "bus_tx.h"
+#include "can_rate.h"
 #include "driver/gpio.h"
 #include "pinout.h"
-#include "board_features.h"
-#include "can_rate.h"
 #include "rx_config.h"
 
 /* The interrupt queue is written from the receive interrupt, so it must be in
@@ -650,13 +650,14 @@ static esp_err_t can_setup(int baud_rate, bool manual, bool listen_only) {
 
     return ESP_OK;
 
-fail: {
-    esp_err_t cleanup = can_bus_teardown();
-    if (cleanup != ESP_OK) {
-        ESP_LOGE(TAG, "startup cleanup incomplete: %s",
-                 esp_err_to_name(cleanup));
+fail:
+    {
+        esp_err_t cleanup = can_bus_teardown();
+        if (cleanup != ESP_OK) {
+            ESP_LOGE(TAG, "startup cleanup incomplete: %s",
+                     esp_err_to_name(cleanup));
+        }
     }
-}
     return err;
 }
 
@@ -713,8 +714,7 @@ static esp_err_t can_ops_open(const bus_cfg_t *cfg) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    return can_setup((int)cfg->bitrate, cfg->manual_recovery,
-                     cfg->listen_only);
+    return can_setup((int)cfg->bitrate, cfg->manual_recovery, cfg->listen_only);
 }
 
 static esp_err_t can_ops_close(void) { return can_bus_teardown(); }

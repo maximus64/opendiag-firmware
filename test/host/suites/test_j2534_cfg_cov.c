@@ -1246,9 +1246,8 @@ static uint32_t logical_status(uint32_t physical, uint8_t local_last,
 
 static uint32_t logical_at(uint32_t physical, uint8_t local_last,
                            uint8_t remote_last, bool legacy) {
-    TEST_ASSERT_EQUAL_INT(0,
-                          logical_status(physical, local_last, remote_last,
-                                         legacy));
+    TEST_ASSERT_EQUAL_INT(
+        0, logical_status(physical, local_last, remote_last, legacy));
     return res.id;
 }
 
@@ -1905,17 +1904,17 @@ TEST(non_config_ioctl_rejects_stray_config_connector_pin_and_data) {
     req.command.ioctl.pin = 1;
     TEST_ASSERT_EQUAL_INT(J2534_VALUE, call());
     const uint8_t one[] = {1};
-    TEST_ASSERT_EQUAL_INT(J2534_MSG,
-                          ioctl_with_data(ch, BUS_IOCTL_CLEAR_TX_QUEUE, one, 1));
+    TEST_ASSERT_EQUAL_INT(
+        J2534_MSG, ioctl_with_data(ch, BUS_IOCTL_CLEAR_TX_QUEUE, one, 1));
     TEST_ASSERT_EQUAL_INT(J2534_OK, ioctl_call(ch, BUS_IOCTL_CLEAR_TX_QUEUE));
 }
 
 TEST(physical_config_exposes_only_the_bus_parameters) {
     uint32_t ch = connect_can(0);
-    TEST_ASSERT_EQUAL_INT(J2534_PARAM, config_call(ch, false, TST_CFG_BLOCK_SIZE,
-                                                   0));
-    TEST_ASSERT_EQUAL_INT(J2534_PARAM, config_call(ch, true, TST_CFG_BLOCK_SIZE,
-                                                   4));
+    TEST_ASSERT_EQUAL_INT(J2534_PARAM,
+                          config_call(ch, false, TST_CFG_BLOCK_SIZE, 0));
+    TEST_ASSERT_EQUAL_INT(J2534_PARAM,
+                          config_call(ch, true, TST_CFG_BLOCK_SIZE, 4));
     TEST_ASSERT_EQUAL_INT(J2534_PARAM,
                           config_call(ch, false, BUS_P_CHECKSUM_RX, 0));
     TEST_ASSERT_EQUAL_INT(J2534_PARAM, config_call(ch, false, BUS_P_P1_MAX, 0));
@@ -1941,7 +1940,8 @@ TEST(kline_parameters_reach_the_driver_and_a_busy_bus_refuses_them) {
     config_set(ch, BUS_P_DATA_RATE, 9600);
     TEST_ASSERT_EQUAL_INT(9600, config_get(ch, BUS_P_DATA_RATE));
     TEST_ASSERT_EQUAL_INT(J2534_PARAM, config_call(ch, false, BUS_P_P1_MAX, 0));
-    TEST_ASSERT_EQUAL_INT(J2534_VALUE, config_call(ch, true, BUS_P_LOOPBACK, 2));
+    TEST_ASSERT_EQUAL_INT(J2534_VALUE,
+                          config_call(ch, true, BUS_P_LOOPBACK, 2));
 
     const uint8_t pid00[] = {0x68, 0x6a, 0xf1, 1, 0, 0xc4};
     queue(ch, J2534_ISO9141, J2534_WAIT_P3, pid00, sizeof(pid00));
@@ -1968,8 +1968,8 @@ TEST(five_baud_ioctl_is_kline_only_and_checks_its_argument) {
     uint32_t ch = kline_channel(J2534_ISO9141, J2534_CHECKSUM_DISABLED);
     const uint8_t two[] = {0x33, 0x44};
     const uint8_t one[] = {0x33};
-    TEST_ASSERT_EQUAL_INT(J2534_MSG,
-                          ioctl_with_data(ch, BUS_IOCTL_FIVE_BAUD_INIT, two, 2));
+    TEST_ASSERT_EQUAL_INT(
+        J2534_MSG, ioctl_with_data(ch, BUS_IOCTL_FIVE_BAUD_INIT, two, 2));
     TEST_ASSERT_EQUAL_INT(J2534_MSG, ioctl_call(ch, BUS_IOCTL_FIVE_BAUD_INIT));
     TEST_ASSERT_EQUAL_INT(J2534_IOCTL,
                           ioctl_with_data(ch, BUS_IOCTL_FAST_INIT, two, 2));
@@ -1977,15 +1977,15 @@ TEST(five_baud_ioctl_is_kline_only_and_checks_its_argument) {
     const uint8_t pid00[] = {0x68, 0x6a, 0xf1, 1, 0, 0xc4};
     queue(ch, J2534_ISO9141, J2534_WAIT_P3, pid00, sizeof(pid00));
     TEST_ASSERT_EQUAL_INT(0, call());
-    TEST_ASSERT_EQUAL_INT(J2534_CONFLICT,
-                          ioctl_with_data(ch, BUS_IOCTL_FIVE_BAUD_INIT, one, 1));
+    TEST_ASSERT_EQUAL_INT(
+        J2534_CONFLICT, ioctl_with_data(ch, BUS_IOCTL_FIVE_BAUD_INIT, one, 1));
 }
 
 TEST(five_baud_ioctl_passes_the_address_and_returns_the_key_bytes) {
     uint32_t ch = kline_channel(J2534_ISO9141, J2534_CHECKSUM_DISABLED);
     const uint8_t addr[] = {0x33};
-    TEST_ASSERT_EQUAL_INT(J2534_OK,
-                          ioctl_with_data(ch, BUS_IOCTL_FIVE_BAUD_INIT, addr, 1));
+    TEST_ASSERT_EQUAL_INT(
+        J2534_OK, ioctl_with_data(ch, BUS_IOCTL_FIVE_BAUD_INIT, addr, 1));
     TEST_ASSERT_EQUAL_INT(2, res.data.size);
     TEST_ASSERT_EQUAL_MEM("\x08\x08", res.data.bytes, 2);
     TEST_ASSERT_EQUAL_INT(0x33, fake_bus_kline_last_init()->address);
@@ -2020,7 +2020,8 @@ TEST(fast_init_ioctl_refuses_checksum_disabled_channels) {
     TEST_ASSERT_EQUAL_INT(0, fake_bus_sync_count());
 }
 
-TEST(fast_init_ioctl_passes_the_request_and_returns_the_reply_without_its_last_byte) {
+TEST(
+    fast_init_ioctl_passes_the_request_and_returns_the_reply_without_its_last_byte) {
     uint32_t kwp = kline_channel(J2534_ISO14230, 0);
     const uint8_t msg[] = {0x00, 0x03, 1, 2, 3};
     TEST_ASSERT_EQUAL_INT(J2534_OK,
@@ -2042,8 +2043,8 @@ TEST(five_baud_and_fast_init_report_a_failed_handshake_as_init) {
     uint32_t iso = kline_channel(J2534_ISO9141, J2534_CHECKSUM_DISABLED);
     const uint8_t addr[] = {0x33};
     fake_bus_kline_connect_result(BUS_ERR_INIT);
-    TEST_ASSERT_EQUAL_INT(J2534_INIT,
-                          ioctl_with_data(iso, BUS_IOCTL_FIVE_BAUD_INIT, addr, 1));
+    TEST_ASSERT_EQUAL_INT(
+        J2534_INIT, ioctl_with_data(iso, BUS_IOCTL_FIVE_BAUD_INIT, addr, 1));
     disconnect_channel(iso);
 
     uint32_t kwp = kline_channel(J2534_ISO14230, 0);
@@ -2058,12 +2059,10 @@ TEST(five_baud_and_fast_init_report_a_failed_handshake_as_init) {
 TEST(functional_address_ioctls_are_pwm_only_and_report_unsupported_drivers) {
     uint32_t kline = kline_channel(J2534_ISO9141, J2534_CHECKSUM_DISABLED);
     const uint8_t addr[] = {0x6a};
-    TEST_ASSERT_EQUAL_INT(J2534_IOCTL,
-                          ioctl_with_data(kline, BUS_IOCTL_ADD_FUNCT_ADDR,
-                                          addr, 1));
-    TEST_ASSERT_EQUAL_INT(J2534_IOCTL,
-                          ioctl_with_data(kline, BUS_IOCTL_DEL_FUNCT_ADDR,
-                                          addr, 1));
+    TEST_ASSERT_EQUAL_INT(
+        J2534_IOCTL, ioctl_with_data(kline, BUS_IOCTL_ADD_FUNCT_ADDR, addr, 1));
+    TEST_ASSERT_EQUAL_INT(
+        J2534_IOCTL, ioctl_with_data(kline, BUS_IOCTL_DEL_FUNCT_ADDR, addr, 1));
     disconnect_channel(kline);
 
     command(opendiag_Request_connect_tag);
@@ -2075,18 +2074,16 @@ TEST(functional_address_ioctls_are_pwm_only_and_report_unsupported_drivers) {
                                              .pins = {2, 10}};
     TEST_ASSERT_EQUAL_INT(0, call());
     uint32_t pwm = res.id;
-    TEST_ASSERT_EQUAL_INT(J2534_OK,
-                          ioctl_with_data(pwm, BUS_IOCTL_ADD_FUNCT_ADDR, addr,
-                                          0));
-    TEST_ASSERT_EQUAL_INT(J2534_OK,
-                          ioctl_with_data(pwm, BUS_IOCTL_DEL_FUNCT_ADDR, addr,
-                                          0));
-    TEST_ASSERT_EQUAL_INT(J2534_NOT_SUPPORTED,
-                          ioctl_with_data(pwm, BUS_IOCTL_ADD_FUNCT_ADDR, addr,
-                                          1));
-    TEST_ASSERT_EQUAL_INT(J2534_NOT_SUPPORTED,
-                          ioctl_with_data(pwm, BUS_IOCTL_DEL_FUNCT_ADDR, addr,
-                                          1));
+    TEST_ASSERT_EQUAL_INT(
+        J2534_OK, ioctl_with_data(pwm, BUS_IOCTL_ADD_FUNCT_ADDR, addr, 0));
+    TEST_ASSERT_EQUAL_INT(
+        J2534_OK, ioctl_with_data(pwm, BUS_IOCTL_DEL_FUNCT_ADDR, addr, 0));
+    TEST_ASSERT_EQUAL_INT(
+        J2534_NOT_SUPPORTED,
+        ioctl_with_data(pwm, BUS_IOCTL_ADD_FUNCT_ADDR, addr, 1));
+    TEST_ASSERT_EQUAL_INT(
+        J2534_NOT_SUPPORTED,
+        ioctl_with_data(pwm, BUS_IOCTL_DEL_FUNCT_ADDR, addr, 1));
     TEST_ASSERT_EQUAL_INT(J2534_NOT_SUPPORTED,
                           ioctl_call(pwm, BUS_IOCTL_CLEAR_FUNCT_TABLE));
 }
@@ -2176,7 +2173,8 @@ TEST(clear_rx_on_a_logical_channel_abandons_its_open_reception) {
     j2534_core_poll();
     TEST_ASSERT_EQUAL_INT(0, read_message(ch));
     TEST_ASSERT_EQUAL_INT(7, res.message.data.size);
-    TEST_ASSERT_EQUAL_MEM("\0\0\x07\xe8\x01\x02\x03", res.message.data.bytes, 7);
+    TEST_ASSERT_EQUAL_MEM("\0\0\x07\xe8\x01\x02\x03", res.message.data.bytes,
+                          7);
 }
 
 TEST(clear_tx_on_a_logical_channel_resets_its_segmented_transmit) {
