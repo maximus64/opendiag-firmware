@@ -462,6 +462,15 @@ def test_only_wire_revision_four_is_spoken(native_path, legacy_path, peer):
 ERR_BUFFER_EMPTY, ERR_BUFFER_OVERFLOW, ERR_BUFFER_TOO_SMALL, ERR_TIMEOUT = 0x10, 0x12, 0x23, 0x09
 BUFFER_OVERFLOW = 0x40
 CLEAR_RX_QUEUE = 8
+SET_CONFIG, DATA_RATE = 2, 1
+
+
+class Setting(Packed):
+    _fields_ = [("Parameter", ctypes.c_uint32), ("Value", ctypes.c_uint32)]
+
+
+class Settings(Packed):
+    _fields_ = [("NumOfParams", ctypes.c_uint32), ("ConfigPtr", ctypes.POINTER(Setting))]
 
 
 def test_fetch_ahead(native_path, legacy_path, peer):
@@ -482,6 +491,10 @@ def test_fetch_ahead(native_path, legacy_path, peer):
         # A frame the device receives when it is asked to select, and the commands it saw.
         late = False
         log = None
+        # A CAN channel's DATA_RATE empties the device's ring, as the firmware does on a retime.
+        # rate_fault refuses DATA_RATE outright with that status.
+        retimes = False
+        rate_fault = 0
 
         def __init__(self):
             super().__init__()
@@ -520,6 +533,18 @@ def test_fetch_ahead(native_path, legacy_path, peer):
                 self.requests += 1
                 self.cleared += 1
                 return peer.pb.Response()
+            if name == "ioctl" and request.ioctl.id == SET_CONFIG and any(
+                    value.parameter == DATA_RATE for value in request.ioctl.config):
+                if self.rate_fault:
+                    self.requests += 1
+                    response = peer.pb.Response()
+                    response.status = self.rate_fault
+                    return response
+                # The reply lists the items the device applied, which is what the driver checks.
+                response = super().respond(request)
+                if self.retimes and any(value.parameter == DATA_RATE for value in response.config):
+                    self.queue.clear()
+                return response
             return super().respond(request)
 
     def scenario(preload, marked=(), lose_after=False, then=0):
@@ -550,13 +575,13 @@ def test_fetch_ahead(native_path, legacy_path, peer):
             status = self.api.PassThruSelect(ctypes.byref(channels), 1, timeout)
             return status, channels.ChannelCount
 
-    def opened(directory, server, native_path):
+    def opened(directory, server, native_path, protocol=5, rate=500000, pin_numbers=(6, 14)):
         api = ctypes.CDLL(str(native_path))
         configure(directory, server.port)
         device, channel = ctypes.c_uint32(), ctypes.c_uint32()
         assert api.PassThruOpen(b"J2534-1:OpenDIAG", ctypes.byref(device)) == 0
-        pins = (ctypes.c_uint32 * 2)(6, 14)
-        assert api.PassThruConnect(device, 5, 0, 500000, Resource(1, 2, pins),
+        pins = (ctypes.c_uint32 * len(pin_numbers))(*pin_numbers)
+        assert api.PassThruConnect(device, protocol, 0, rate, Resource(1, len(pins), pins),
                                    ctypes.byref(channel)) == 0
         return api, device, Reader(api, channel.value)
 
@@ -702,6 +727,60 @@ def test_fetch_ahead(native_path, legacy_path, peer):
             api, device, reader = opened(directory, server, native_path)
             status, got, _ = reader.read(count=10)
             assert status == 0 and [g[0] for g in got] == [0, 1, 2, 3, 4], (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # A data rate change on a CAN channel retimes the device, which empties its ring. The frames
+        # fetched ahead were received at the old rate, so they go too.
+        def rate_change(api, channel, *settings):
+            entries = (Setting * len(settings))(*settings)
+            request = Settings(len(settings), ctypes.pointer(entries[0]))
+            return api.PassThruIoctl(channel, SET_CONFIG, ctypes.byref(request), None)
+
+        def retiming(**attributes):
+            configured = scenario(10)
+            configured.offered, configured.retimes = 4, True
+            for name, value in attributes.items():
+                setattr(configured, name, value)
+            return configured
+
+        with Server(retiming()) as server:
+            api, device, reader = opened(directory, server, native_path)
+            assert reader.read()[0] == 0  # fetches four, one served; three stay queued
+            assert rate_change(api, reader.channel, Setting(DATA_RATE, 250000)) == 0
+            status, got, _ = reader.read(count=10)
+            assert status == ERR_BUFFER_EMPTY and got == [], (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # A refused change keeps what was fetched: those frames were received at the rate in force.
+        with Server(retiming(rate_fault=0x07)) as server:
+            api, device, reader = opened(directory, server, native_path)
+            assert reader.read()[0] == 0
+            assert rate_change(api, reader.channel, Setting(DATA_RATE, 250000)) == 0x07
+            status, got, _ = reader.read(count=3)
+            assert status == 0 and [g[0] for g in got] == [1, 2, 3], (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # The device applies DATA_RATE, then refuses a later item in the same batch. The rate has
+        # changed all the same, so the frames fetched ahead go too.
+        with Server(retiming()) as server:
+            api, device, reader = opened(directory, server, native_path)
+            assert reader.read()[0] == 0
+            status = rate_change(api, reader.channel, Setting(DATA_RATE, 250000), Setting(0xffff, 0))
+            assert status == 0x1e, status
+            status, got, _ = reader.read(count=10)
+            assert status == ERR_BUFFER_EMPTY and got == [], (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # A K-line channel's data rate change does not empty the device's ring, so nothing is dropped.
+        kline = scenario(10)
+        kline.offered = 4
+        with Server(kline) as server:
+            api, device, reader = opened(directory, server, native_path, protocol=3, rate=10400,
+                                         pin_numbers=(7, 15))
+            assert reader.read()[0] == 0
+            assert rate_change(api, reader.channel, Setting(DATA_RATE, 19200)) == 0
+            status, got, _ = reader.read(count=3)
+            assert status == 0 and [g[0] for g in got] == [1, 2, 3], (status, got)
             assert api.PassThruClose(device) == 0
 
         # A device that offers no batching is asked for one message each time.

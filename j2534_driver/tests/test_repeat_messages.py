@@ -1130,6 +1130,18 @@ class ReceiveBatchingTests(ContractTests):
                 status, received = read_many(session, 5)
                 self.assertEqual((status, [data[4] for data, _ in received]), (0, [77]))
 
+    def test_a_data_rate_change_drops_the_frames_fetched_ahead(self):
+        for version in ("0404", "0500"):
+            with self.subTest(version=version), self.can(version) as (session, firmware):
+                self.frames(firmware, range(10))
+                self.assertEqual(read_many(session, 1)[0], 0)  # fetches all ten; nine stay queued
+                # DATA_RATE (1) retimes the CAN channel; the firmware empties its ring on the retime.
+                self.assertEqual(session.config(1, 250000), 0)
+                self.assertEqual(read_many(session, 1), (self.EMPTY, []))
+                self.frames(firmware, [77])
+                status, received = read_many(session, 5)
+                self.assertEqual((status, [data[4] for data, _ in received]), (0, [77]))
+
     def test_a_frame_marked_as_following_a_loss_ends_the_read_and_the_rest_stays(self):
         with self.can("0500") as (session, firmware):
             self.frames(firmware, range(3))

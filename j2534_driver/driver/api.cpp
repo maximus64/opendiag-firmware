@@ -1170,6 +1170,18 @@ static J2534_LONG configureChannelIoctl(Channel &channel,
             io.config[i].value = id == SET_CONFIG ? list.ConfigPtr[offset + i].Value : 0;
         }
         status = rpc(request, response);
+        // On a CAN channel, DATA_RATE can retime the device, which empties its ring, so the frames
+        // fetched ahead may have been received at the old rate and go too. The device skips the
+        // retime for an unchanged rate and the host cannot tell, so it clears in that case as well.
+        // The reply lists each item the device applied, so this also holds when the batch failed
+        // on a later item.
+        if (id == SET_CONFIG && channel.protocol == CAN) {
+            for (unsigned i = 0; i < response.config_count; ++i) {
+                if (response.config[i].parameter == DATA_RATE) {
+                    channel.rx.clear();
+                }
+            }
+        }
         if (response.config_count > io.config_count) {
             return ERR_INVALID_MSG;
         }
