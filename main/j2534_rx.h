@@ -13,7 +13,11 @@
  * so a tight heap costs buffering rather than the connection.
  *
  * Not thread safe: every call runs on the VIF link task, like the rest of the
- * J2534 core.
+ * J2534 core. The one exception is the shell's `rxstat`
+ * (j2534_print_rx_stat()), which reads the size, fill and counters from the
+ * shell task without a lock. It only reads plain words and never the buffer,
+ * so the worst it can show is a value a moment stale or a channel caught
+ * mid-open or mid-close; that is acceptable for a diagnostic.
  */
 
 #pragma once

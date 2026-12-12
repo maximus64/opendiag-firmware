@@ -635,11 +635,24 @@ def test_fetch_ahead(native_path, legacy_path, peer):
             assert status == ERR_BUFFER_EMPTY and got == [], (status, got)
             assert api.PassThruClose(device) == 0
 
-        # Any other device error after frames were taken returns those frames with the error.
+        # Any other device error after frames were taken: J2534-1 7.3.10 returns messages only with
+        # NOERROR, TIMEOUT, BUFFER_OVERFLOW or BUFFER_TOO_SMALL, so the frames come back with the
+        # status an empty device would give, and the error with the next call, which has none.
         with Server(scenario(3, then=0x07)) as server:
             api, device, reader = opened(directory, server, native_path)
             status, got, _ = reader.read(count=10)
-            assert status == 0x07 and [g[0] for g in got] == [0, 1, 2], (status, got)
+            assert status == 0 and [g[0] for g in got] == [0, 1, 2], (status, got)
+            status, got, _ = reader.read(count=10)
+            assert status == 0x07 and got == [], (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # The same on a timed read: fewer than asked is ERR_TIMEOUT (Table 38).
+        with Server(scenario(3, then=0x07)) as server:
+            api, device, reader = opened(directory, server, native_path)
+            status, got, _ = reader.read(count=10, timeout=200)
+            assert status == ERR_TIMEOUT and [g[0] for g in got] == [0, 1, 2], (status, got)
+            status, got, _ = reader.read(count=10, timeout=200)
+            assert status == 0x07 and got == [], (status, got)
             assert api.PassThruClose(device) == 0
 
         # A lost link returns no frames: the session is gone, and the queue with it.

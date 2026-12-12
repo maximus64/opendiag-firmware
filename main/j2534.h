@@ -114,7 +114,8 @@ uint32_t j2534_core_repeat_query(uint32_t channel, uint32_t id, bool *active);
 uint32_t j2534_core_repeat_stop(uint32_t channel, uint32_t id);
 
 /* Prints each live channel's receive ring: size granted, fill, high-water marks
- * and dropped messages. Read-only; for the shell. */
+ * and dropped messages. Read-only; for the shell, which calls it from its own
+ * task without a lock, so the figures can be a moment stale (j2534_rx.h). */
 void j2534_print_rx_stat(void);
 
 extern const vif_frontend_t j2534_frontend;

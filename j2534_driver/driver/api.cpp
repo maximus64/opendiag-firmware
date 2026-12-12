@@ -17,6 +17,10 @@ struct Channel {
     J2534_ULONG remote;
     J2534_ULONG protocol;
     J2534_ULONG parent;
+    // The data rate the device runs a physical channel at: the Connect baud rate, then each
+    // DATA_RATE the device applies. A CAN retime empties the device's ring only when the rate
+    // changes, and the queue below follows the same rule.
+    J2534_ULONG rate;
     std::map<J2534_ULONG, J2534_ULONG> filters;
     std::map<J2534_ULONG, J2534_ULONG> periodic;
     std::map<J2534_ULONG, J2534_ULONG> repeats;
@@ -459,6 +463,7 @@ J2534_LONG PassThruConnect(J2534_ULONG id,
     Channel channel = {};
     channel.remote = response.id;
     channel.protocol = protocol;
+    channel.rate = baud;
     J2534_ULONG handle = newHandle();
     device->channels[handle] = channel;
     *channelId = handle;
@@ -757,15 +762,18 @@ J2534_LONG PassThruReadMsgs(J2534_ULONG id,
                 break;
             }
             if (status) {
-                // A broken link drops the session, so nothing is returned. Any other error
-                // returns the frames already taken from the queue rather than losing them.
-                if (!device->disconnected) {
-                    for (size_t i = 0; i < collected.size(); ++i) {
-                        copyMessage(collected[i], messages[i]);
-                    }
-                    *count = (J2534_ULONG)collected.size();
+                // J2534-1 05.00 7.3.10 lets messages come back only with STATUS_NOERROR,
+                // ERR_TIMEOUT, ERR_BUFFER_OVERFLOW or ERR_BUFFER_TOO_SMALL; with any other error
+                // the count is zero and the array untouched. The frames already taken have left
+                // the device and the queue, so returning nothing would lose them: when there are
+                // some, end the call as if the device had answered empty here, and the error
+                // comes back on the next call. A broken link drops the session, so nothing is
+                // returned then.
+                if (collected.empty() || device->disconnected) {
+                    return status;
                 }
-                return status;
+                status = timeout ? ERR_TIMEOUT : STATUS_NOERROR;
+                break;
             }
             if (!single) {
                 continue;  // A batch was queued; take from it.
@@ -1170,15 +1178,19 @@ static J2534_LONG configureChannelIoctl(Channel &channel,
             io.config[i].value = id == SET_CONFIG ? list.ConfigPtr[offset + i].Value : 0;
         }
         status = rpc(request, response);
-        // On a CAN channel, DATA_RATE can retime the device, which empties its ring, so the frames
-        // fetched ahead may have been received at the old rate and go too. The device skips the
-        // retime for an unchanged rate and the host cannot tell, so it clears in that case as well.
-        // The reply lists each item the device applied, so this also holds when the batch failed
-        // on a later item.
+        // On a CAN channel, a DATA_RATE that changes the rate retimes the device, which empties
+        // its ring, so the frames fetched ahead were received at the old rate and go too. The
+        // device skips the retime when the rate is the one in force (retime_can() in
+        // main/j2534.c), keeping its frames, and so does this. The reply lists each item the
+        // device applied, with its value, so this also holds when the batch failed on a later
+        // item.
         if (id == SET_CONFIG && channel.protocol == CAN) {
             for (unsigned i = 0; i < response.config_count; ++i) {
                 if (response.config[i].parameter == DATA_RATE) {
-                    channel.rx.clear();
+                    if (response.config[i].value != channel.rate) {
+                        channel.rx.clear();
+                    }
+                    channel.rate = response.config[i].value;
                 }
             }
         }

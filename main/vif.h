@@ -455,5 +455,7 @@ typedef struct {
 } vif_link_timing_t;
 
 /** Read, and with @p reset clear, the link task's timing. Read-only apart from
- * the reset. */
+ * the reset. The shell calls it from its own task without a lock: the link
+ * task owns these words, so a read can be a moment stale and a reset can race
+ * one update and lose it, which a diagnostic can live with. */
 vif_link_timing_t vif_link_timing(bool reset);

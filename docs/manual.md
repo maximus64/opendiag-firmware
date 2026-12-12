@@ -333,6 +333,11 @@ sent on an ISO-TP channel refuses it, so stop that message first.
 Battery voltage reads, programming voltage on the connector pins, and periodic messages are
 supported. This is a working subset of J2534, not a certified implementation. SCI isn't supported.
 
+Over USB the adapter receives everything on a 500 kbit/s CAN bus up to at least 98% load. Over
+Bluetooth it keeps up to about 500 frames a second (around 12% load at 500 kbit/s), which is
+enough for diagnostics but not for logging a busy bus: use USB for that. Frames lost past the limit
+are reported to the application as a buffer overflow, not dropped silently.
+
 Developers writing their own J2534 host, or changing the firmware's J2534 code, will find the wire
 protocol, the receive buffering and the batched reads in the [J2534 interface](j2534.md) page.
 

@@ -194,7 +194,10 @@ class Peer:
                         self.fault = value.parameter
                     if 0xfe01 <= value.parameter <= 0xfe04:
                         self.select_fault = value.parameter
-                    response.config.add(parameter=value.parameter, value=500000)
+                    # Like the firmware: SET_CONFIG (2) echoes each item applied, GET_CONFIG (1)
+                    # answers with the value in force.
+                    response.config.add(parameter=value.parameter,
+                                        value=value.value if io.id == 2 else 500000)
             elif io.id == 8:
                 self.queue.clear()
             elif io.id in (3, 14):
