@@ -15,10 +15,14 @@ class Firmware:
         self.core = c.CDLL(str(path))
         self.lock = threading.RLock()
         self.auto_poll = True
+        # Every request answered, oldest first, as (command, max_messages); max_messages is
+        # the Read's and 0 for any other command.
+        self.calls = []
         signatures = {
             "contract_reset": (c.c_int, []),
             "contract_stop": (c.c_int, []),
             "contract_inject": (c.c_int, [c.c_uint, c.c_void_p, c.c_size_t]),
+            "contract_inject_lost": (c.c_int, [c.c_void_p, c.c_size_t]),
             "contract_stage_response": (c.c_int, [c.c_uint, c.c_void_p, c.c_size_t]),
             "contract_sent_count": (c.c_int, [c.c_uint]),
             "contract_sent": (c.c_int, [c.c_uint, c.c_uint, c.c_void_p, c.c_size_t]),
@@ -43,7 +47,9 @@ class Firmware:
                 raise RuntimeError("Firmware fixture did not release its resources")
 
     def respond(self, request):
-        field = request.DESCRIPTOR.fields_by_name[request.WhichOneof("command")]
+        name = request.WhichOneof("command")
+        field = request.DESCRIPTOR.fields_by_name[name]
+        self.calls.append((name, request.read.max_messages if name == "read" else 0))
         data = request.SerializeToString()
         output = c.create_string_buffer(4608)
         with self.lock:
@@ -91,6 +97,17 @@ class Firmware:
             if self.core.contract_inject(protocol, data, len(data)):
                 raise ValueError("Invalid fake bus frame")
             self.core.j2534_core_poll()
+
+    def inject_lost(self, data):
+        """A CAN frame received after data was lost before it; an identifier alone is a loss
+        with no frame stored after it."""
+        with self.lock:
+            if self.core.contract_inject_lost(data, len(data)):
+                raise ValueError("Invalid fake bus frame")
+            self.core.j2534_core_poll()
+
+    def device_reads(self):
+        return [asked for name, asked in self.calls if name == "read"]
 
     def stage_response(self, data):
         # CAN only. The frame is delivered after the firmware's next transmit, so

@@ -3,6 +3,7 @@
 
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "bus.h"
 #include "fake_bus.h"
 #include "fake_can_bus.h"
 #include "fake_clock.h"
@@ -95,6 +96,21 @@ int contract_inject(unsigned protocol, const uint8_t *data, size_t len) {
     if (bus < 0 || !len || len > 32)
         return -1;
     fake_bus_stage_stale(bus, data, len);
+    return 0;
+}
+
+/*
+ * A CAN frame the bus reports as received after data was lost before it
+ * (BUS_RX_BUFFER_OVERFLOW). Same encoding as contract_inject; with an
+ * identifier and no data the loss is reported with nothing stored after it.
+ */
+int contract_inject_lost(const uint8_t *data, size_t len) {
+    if (len < 4 || len > 12)
+        return -1;
+    uint32_t id = 0;
+    for (unsigned i = 0; i < 4; i++)
+        id = id << 8 | data[i];
+    fake_can_stage_stale_status(id, len - 4, data + 4, BUS_RX_BUFFER_OVERFLOW);
     return 0;
 }
 

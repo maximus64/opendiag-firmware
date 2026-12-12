@@ -17,13 +17,25 @@
 #include "pinout.h"
 #include "board_features.h"
 #include "can_rate.h"
+#include "rx_config.h"
+
+/* The interrupt queue is written from the receive interrupt, so it must be in
+ * internal RAM. xQueueCreate() takes the default heap, which is internal while
+ * SPIRAM malloc is off; if it is ever turned on, create the queue with
+ * xQueueCreateWithCaps(MALLOC_CAP_INTERNAL) first. */
+#if CONFIG_SPIRAM_USE_MALLOC
+#error "the CAN interrupt queue must be allocated from internal RAM"
+#endif
 
 /* The claim holder's ear on this bus; see bus_listener_t. */
 static bus_listener_t listener;
 
 #define TAG "CANBUS"
 
-#define CAN_RX_QUEUE_LEN 32
+/* CAN_RX_QUEUE_LEN, the depth of the interrupt queue, is set in rx_config.h.
+ * The SLCAN front-end empties it every 2 ms and a bus of back-to-back minimum
+ * length frames produces about 21 in that time; the depth is what lets the
+ * J2534 link, which is slower, ride out a burst or a stall. */
 
 /** How many frames the driver will hold for us behind the one in hardware. */
 #define CAN_TX_QUEUE_LEN 4
@@ -87,6 +99,9 @@ static bool train_ok[BUS_TX_TRAIN_MAX];
 
 /** Frames received with nowhere to put them. Nothing else counts these. */
 static volatile uint32_t rx_dropped;
+/* Most frames the interrupt queue has held at once since it was created.
+ * Written in the interrupt, read by the shell. */
+static volatile uint32_t rx_queue_high;
 static uint32_t tx_failed;
 static uint32_t tx_completed_us;
 static uint32_t bus_errors;
@@ -268,6 +283,14 @@ void can_print_stat(void) {
     printf("tx_failed_count: %lu\n",
            (unsigned long)__atomic_load_n(&tx_failed, __ATOMIC_RELAXED));
     printf("rx_dropped: %lu\n", (unsigned long)rx_dropped);
+    can_print_rx_stat();
+}
+
+void can_print_rx_stat(void) {
+    printf(
+        "CAN interrupt queue: %lu frames deep, high water %lu, dropped %lu\n",
+        (unsigned long)CAN_RX_QUEUE_LEN, (unsigned long)rx_queue_high,
+        (unsigned long)rx_dropped);
 }
 
 /**
@@ -309,6 +332,10 @@ static bool can_rx_done(twai_node_handle_t node,
         rx_overflow_pending = true;
     } else {
         rx_overflow_pending = false;
+        UBaseType_t waiting = uxQueueMessagesWaitingFromISR(rx_frame_queue);
+
+        if (waiting > rx_queue_high)
+            rx_queue_high = waiting;
     }
     bus_notify_from_isr(&listener, &task_woken);
 
@@ -560,6 +587,7 @@ static esp_err_t can_setup(int baud_rate, bool manual, bool listen_only) {
     tx_pool_next = 0;
     memset(tx_pool_train, -1, sizeof(tx_pool_train));
     rx_dropped = 0;
+    rx_queue_high = 0;
     __atomic_store_n(&tx_failed, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&bus_errors, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&arbitration_lost, 0, __ATOMIC_RELAXED);

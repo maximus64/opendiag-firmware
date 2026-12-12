@@ -23,3 +23,5 @@ managed_components/
 
 /private
 test/bench/
+
+COMMIT_MESSAGE*

@@ -81,7 +81,34 @@ message FastInit {
   bool no_response = 4;
 }
 // Waits up to timeout_ms on the device for a message; zero answers at once.
-message Read { uint32 id = 1; uint32 timeout_ms = 2; }
+// max_messages (wire revision 4): 0 or 1 asks for one message, answered in
+// Response.message, the only form before batching. More than 1 asks a CAN channel for
+// up to that many already received frames in Response.batch (never fewer than
+// one: the wait is for the first frame, not for the batch to fill). The device
+// caps it at Capabilities.read_batch_max. A channel or message that cannot be
+// batched is answered with the single-message reply, so a host handles both.
+// A frame whose rx_status carries the overflow mark ends the batch and is its
+// last entry: J2534-1 05.00 7.3.10 (p. 63) makes returning such a message an
+// error that returns at once, and the frames after it stay for the next Read.
+//
+// What a host does to stay compliant:
+//  - A blocking ReadMsgs waits for the requested count or the timeout (J2534-1
+//    Table 38). One batch is not the answer: keep issuing Reads until the count
+//    is reached or the time is up.
+//  - ERR_BUFFER_TOO_SMALL (7.3.10) can apply to a frame in the middle of a
+//    batch. The frames after it have already left the device, so the host holds
+//    them and serves them on its next call.
+message Read { uint32 id = 1; uint32 timeout_ms = 2; uint32 max_messages = 3; }
+// One received CAN frame in a batch, in the order received. The channel's
+// protocol and a zero handle and tx_flags are implied. data is the 4-byte
+// big-endian identifier then the payload, as Message.data is for CAN.
+// indication marks a frame that Message would carry extra_data_index = 0 for.
+message RxFrame {
+  uint32 rx_status = 1;
+  uint32 timestamp_us = 2;
+  bytes data = 3;
+  bool indication = 4;
+}
 // Waits up to timeout_ms for threshold channels to become readable; a zero
 // threshold or timeout answers at once.
 message Select {
@@ -131,12 +158,22 @@ message Capabilities {
   uint32 periodic_per_channel = 6;
   uint32 fragment_bytes = 7;
   uint32 rpc_bytes = 8;
+  // The receive ring a physical CAN channel asks for first (wire revision 4;
+  // earlier firmware gave every channel this size). Every other channel kind is
+  // given rx_queue_min_bytes. The ring actually granted is Response.rx_queue_bytes.
   uint32 rx_queue_bytes = 9;
   uint32 tx_queue_messages = 10;
   repeated ProtocolLimit protocols = 11;
   bool full_j2534_compliance = 12;
   uint32 fast_init_max_data = 13;
   uint32 repeat_per_channel = 14;
+  // Most frames Read.max_messages may ask for; 0 or absent: batching is
+  // not offered.
+  uint32 read_batch_max = 15;
+  // The smallest receive ring any channel is granted, and the one every channel
+  // kind but CAN gets. rx_queue_bytes is the ring a CAN channel asks for first;
+  // the one granted is Response.rx_queue_bytes on Connect and LogicalConnect.
+  uint32 rx_queue_min_bytes = 16;
 }
 message Response {
   uint32 status = 1;
@@ -150,4 +187,10 @@ message Response {
   Capabilities capabilities = 9;
   uint32 millivolts = 10;
   bool repeat_active = 11;
+  // A batched Read: the frames, oldest first; count is how many.
+  repeated RxFrame batch = 12;
+  // On Connect and LogicalConnect: the receive ring size granted to the new
+  // channel, in bytes (a power of two between Capabilities.rx_queue_min_bytes
+  // and rx_queue_bytes).
+  uint32 rx_queue_bytes = 13;
 }

@@ -888,10 +888,13 @@ TEST(a_stray_linefeed_does_not_repeat_the_last_command) {
 
 TEST(the_obd_setting_commands_are_all_accepted) {
     static const char *const cmds[] = {
-        "ATR0\r",   "ATR1\r",   "ATAT0\r",   "ATAT1\r",  "ATAT2\r",  "ATAR\r",
-        "ATRA10\r", "ATSR10\r", "ATTA F1\r", "ATFT10\r", "ATFT\r",   "ATIFR0\r",
-        "ATIFR1\r", "ATIFR2\r", "ATIFR4\r",  "ATIFR5\r", "ATIFR6\r", "ATIFRH\r",
-        "ATIFRS\r", "ATPC\r",   "ATAL\r",    "ATNL\r",
+        "ATR0\r",          "ATR1\r",     "ATAT0\r",         "ATAT1\r",
+        "ATAT2\r",         "ATAR\r",     "ATRA10\r",        "ATSR10\r",
+        "ATTA F1\r",       "ATFT10\r",   "ATFT\r",          "ATIFR0\r",
+        "ATIFR1\r",        "ATIFR2\r",   "ATIFR4\r",        "ATIFR5\r",
+        "ATIFR6\r",        "ATIFRH\r",   "ATIFRS\r",        "ATPC\r",
+        "ATAL\r",          "ATNL\r",     "ATCRA\r",         "ATCRA7E8\r",
+        "ATCRA18DAF110\r", "ATCRAFFF\r", "ATCRA80000000\r",
     };
 
     elm_echo_off();
@@ -905,8 +908,8 @@ TEST(the_obd_setting_commands_are_all_accepted) {
 
 TEST(a_malformed_address_argument_is_rejected) {
     static const char *const cmds[] = {
-        "ATRA1\r", "ATRAZZ\r", "ATSR123\r", "ATTAG0\r",
-        "ATFT1\r", "ATIFR3\r", "ATIFR7\r",  "ATIFRX\r",
+        "ATRA1\r",  "ATRAZZ\r", "ATSR123\r", "ATTAG0\r",  "ATFT1\r",
+        "ATIFR3\r", "ATIFR7\r", "ATIFRX\r",  "ATCRA12\r",
     };
 
     elm_echo_off();

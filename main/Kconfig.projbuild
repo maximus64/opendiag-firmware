@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-only
+menu "OpenDIAG CAN receive buffering"
+
+    config OPENDIAG_CAN_RX_QUEUE_LEN
+        int "Interrupt queue length, in frames"
+        range 16 4096
+        default 256
+        help
+            Frames the CAN receive interrupt can queue before the link task
+            drains them. Each takes 28 bytes of internal RAM (the interrupt
+            writes it, so it cannot live in PSRAM). One controller, so one
+            queue. See docs/j2534.md (Receive buffering).
+
+    config OPENDIAG_J2534_RX_RING_FLOOR_LOG2
+        int "Smallest J2534 receive ring, as a power of two (bytes)"
+        range 13 24
+        default 13
+        help
+            Every channel kind that is not CAN gets exactly this ring, and a
+            CAN channel is never given less. 13 is 8 KiB. A CAN channel asks
+            for 32 KiB and steps down by halves to this when the heap is
+            short; the size granted is reported to the host on Connect.
+            Connect fails only when this cannot be allocated. The build fails
+            if this exceeds 15, the CAN ring.
+
+endmenu

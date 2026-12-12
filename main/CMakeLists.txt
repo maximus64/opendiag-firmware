@@ -8,6 +8,7 @@ idf_component_register(SRCS main.c
                             button.c
                             slcan.c
                             j2534.c
+                            j2534_rx.c
                             j2534_scheduler.c
                             j2534_wire.c
                             j2534.pb.c

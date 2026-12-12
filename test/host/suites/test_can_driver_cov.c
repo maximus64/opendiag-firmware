@@ -9,6 +9,7 @@
 #include "driver_rtos.h"
 #include "fake_clock.h"
 #include "pinout.h"
+#include "rx_config.h"
 #include "td_test.h"
 
 enum operation {
@@ -513,7 +514,8 @@ TEST(bus_receive_preserves_interrupt_timestamp_and_overflow) {
     fake_clock_reset();
     fake_clock_advance_ms(123);
     twai_rx_done_event_data_t event = {0};
-    for (unsigned i = 0; i < 33; i++)
+    /* One more than the queue holds. */
+    for (unsigned i = 0; i < CAN_RX_QUEUE_LEN + 1; i++)
         callbacks.on_rx_done(NODE, &event, NULL);
     uint8_t data[8];
     bus_msg_t msg;

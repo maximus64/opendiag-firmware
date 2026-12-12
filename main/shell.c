@@ -19,6 +19,7 @@
 #include "elm327_at.h"
 #include "j1850_pwm.h"
 #include "j1850_vpw.h"
+#include "j2534.h"
 #include "kline.h"
 #include "board_features.h"
 #include "link.h"
@@ -1265,6 +1266,26 @@ static void j1850_vpw_command(int argc, char **argv) {
 #endif /* OPENDIAG_HAS_J1850 */
 
 /**
+ * @brief Command handler for 'rxstat'
+ *
+ * Reports how the receive path is coping: the CAN interrupt queue, each open
+ * J2534 channel's ring, and how long the link task has taken. Read-only;
+ * `rxstat clear` zeroes the link task's timing marks. See
+ * docs/j2534.md (Receive buffering) for how to read the numbers.
+ */
+static void rxstat_command(int argc, char **argv) {
+    bool clear = argc > 1 && strcmp(argv[1], "clear") == 0;
+    vif_link_timing_t timing = vif_link_timing(clear);
+
+    can_print_rx_stat();
+    j2534_print_rx_stat();
+    printf("link task: longest poll %lu us, longest return to poll after "
+           "work %lu us%s\n",
+           (unsigned long)timing.poll_max_us, (unsigned long)timing.gap_max_us,
+           clear ? " (cleared)" : "");
+}
+
+/**
  * @brief Command handler for 'can'
  *
  * Brings the CAN driver up and down repeatedly, which is how the teardown path
@@ -1548,6 +1569,8 @@ const shell_command_t commands[] = {
     {"can", can_command,
      "CAN. Usage: can [cycles] - bring up/tear down loop; can stats - "
      "controller counters"},
+    {"rxstat", rxstat_command,
+     "Receive buffering counters. Usage: rxstat [clear]"},
     {"ble", ble_command,
      "BLE link security. Usage: ble | ble pair | ble forget"},
     {"comm", comm_command, "comm_iface ports. Usage: comm [trace|clear]"},

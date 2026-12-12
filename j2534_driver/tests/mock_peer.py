@@ -55,6 +55,17 @@ class Peer:
         self.connection = None
         self.sequence = None
         self.wakes = 0
+        # The wire revision reported in Capabilities. The driver speaks 4 only; tests set another
+        # value to check it is refused.
+        self.wire_version = 4
+        # Also report the ring granted on Connect, as a revision 4 device does.
+        self.extra_fields = False
+        # Capabilities.read_batch_max. Above 1 the peer answers a Read that asks for several frames
+        # the way the firmware does: a batch of the queued messages that fit the compact frame,
+        # ending at one marked BUFFER_OVERFLOW. 0 offers no batching.
+        self.batch_max = 0
+        # The max_messages of every Read received, oldest first.
+        self.read_asks = []
 
     def hold(self, milliseconds):
         """Wait out a held request's timeout, unless the driver wakes it first."""
@@ -76,6 +87,31 @@ class Peer:
                 self.wakes += 1
                 return
 
+    @staticmethod
+    def batchable(message):
+        """The compact frame keeps no handle or tx flags, 12 data bytes at most, and an
+        extra_data_index of the length or zero."""
+        return (message.handle == 0 and message.tx_flags == 0 and len(message.data) <= 12
+                and message.extra_data_index in (0, len(message.data)))
+
+    def answer_read(self, queue, asked, response):
+        """Pops the head of the queue: a batch when asked for several, else one message."""
+        limit = min(asked, self.batch_max)
+        if limit > 1 and self.batchable(queue[0]):
+            while queue and len(response.batch) < limit and self.batchable(queue[0]):
+                message = queue.popleft()
+                frame = response.batch.add()
+                frame.rx_status = message.rx_status
+                frame.timestamp_us = message.timestamp_us
+                frame.data = message.data
+                frame.indication = bool(message.data) and message.extra_data_index == 0
+                if message.rx_status & 0x40:  # BUFFER_OVERFLOW ends the batch
+                    break
+            response.count = len(response.batch)
+        else:
+            response.message.CopyFrom(queue.popleft())
+            response.count = 1
+
     def respond(self, request):
         self.requests += 1
         name = request.WhichOneof("command")
@@ -83,8 +119,8 @@ class Peer:
         if name == "capabilities":
             # 260 is the firmware's BUS_INIT_MSG_MAX, the largest fast-init request it takes.
             response.capabilities.CopyFrom(pb.Capabilities(
-                wire_version=3, api_version=0x500, fragment_bytes=self.fragment_bytes,
-                rpc_bytes=4608, fast_init_max_data=260))
+                wire_version=self.wire_version, api_version=0x500, fragment_bytes=self.fragment_bytes,
+                rpc_bytes=4608, fast_init_max_data=260, read_batch_max=self.batch_max))
         elif name == "open":
             self.queue.clear()
             response.id = 1
@@ -102,6 +138,8 @@ class Peer:
                     return response
             self.identifier += 1
             response.id = self.identifier
+            if self.extra_fields:
+                response.rx_queue_bytes = 65536
         elif name == "queue":
             message = request.queue.message
             if message.handle == 0xf001:
@@ -116,9 +154,9 @@ class Peer:
                 self.queue.append(saved)
                 response.count = 1
         elif name == "read":
+            self.read_asks.append(request.read.max_messages)
             if self.queue:
-                response.message.CopyFrom(self.queue.popleft())
-                response.count = 1
+                self.answer_read(self.queue, request.read.max_messages, response)
             else:
                 self.hold(request.read.timeout_ms)
                 response.status = 16
@@ -288,9 +326,9 @@ class LegacyPeer(Peer):
         if name == "read":
             response = pb.Response()
             queue = self.channels.setdefault(request.read.id, deque())
+            self.read_asks.append(request.read.max_messages)
             if queue:
-                response.message.CopyFrom(queue.popleft())
-                response.count = 1
+                self.answer_read(queue, request.read.max_messages, response)
             else:
                 self.hold(request.read.timeout_ms)
                 response.status = 16

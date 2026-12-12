@@ -9,6 +9,7 @@
 #include "driver_rtos.h"
 #include "fake_clock.h"
 #include "pinout.h"
+#include "rx_config.h"
 #include "td_test.h"
 
 enum operation {
@@ -543,7 +544,8 @@ TEST(bus_receive_preserves_interrupt_timestamp_and_overflow) {
     fake_clock_reset();
     fake_clock_advance_ms(123);
     twai_rx_done_event_data_t event = {0};
-    for (unsigned i = 0; i < 33; i++)
+    /* One more than the queue holds. */
+    for (unsigned i = 0; i < CAN_RX_QUEUE_LEN + 1; i++)
         callbacks.on_rx_done(NODE, &event, NULL);
     uint8_t data[8];
     bus_msg_t msg;
@@ -558,6 +560,59 @@ TEST(bus_receive_preserves_interrupt_timestamp_and_overflow) {
     while (can_bus_ops.recv(&msg, 0) >= 0)
         overflow |= !!(msg.status & BUS_RX_BUFFER_OVERFLOW);
     TEST_ASSERT_TRUE(overflow);
+}
+
+TEST(the_interrupt_queue_holds_its_configured_depth_and_drops_the_frame_after) {
+    TEST_ASSERT_EQUAL_INT(ESP_OK, can_bus_setup(500000));
+    twai_rx_done_event_data_t event = {0};
+    for (unsigned i = 0; i < CAN_RX_QUEUE_LEN + 5; i++)
+        callbacks.on_rx_done(NODE, &event, NULL);
+    uint8_t data[8];
+    bus_msg_t msg;
+    unsigned received = 0;
+    bus_msg_init(&msg, data, sizeof(data));
+    /* A frame returns its length; the closing notice that frames were lost
+     * returns 0 and is not a frame. */
+    int rc;
+    while ((rc = can_bus_ops.recv(&msg, 0)) >= 0)
+        received += rc > 0;
+    TEST_ASSERT_EQUAL_INT(CAN_RX_QUEUE_LEN, received);
+    const char *stats = printed_stats();
+    TEST_ASSERT_NOT_NULL(strstr(stats, "rx_dropped: 5\n"));
+}
+
+TEST(the_queue_reports_its_depth_and_high_water_mark) {
+    TEST_ASSERT_EQUAL_INT(ESP_OK, can_bus_setup(500000));
+    twai_rx_done_event_data_t event = {0};
+    for (unsigned i = 0; i < 40; i++)
+        callbacks.on_rx_done(NODE, &event, NULL);
+    uint8_t data[8];
+    bus_msg_t msg;
+    bus_msg_init(&msg, data, sizeof(data));
+    while (can_bus_ops.recv(&msg, 0) >= 0)
+        ;
+    callbacks.on_rx_done(NODE, &event, NULL);
+    char want[96];
+    snprintf(want, sizeof(want),
+             "CAN interrupt queue: %u frames deep, high water 40, dropped 0\n",
+             CAN_RX_QUEUE_LEN);
+    TEST_ASSERT_NOT_NULL(strstr(printed_stats(), want));
+    TEST_ASSERT_EQUAL_INT(ESP_OK, can_bus_teardown());
+    TEST_ASSERT_EQUAL_INT(ESP_OK, can_bus_setup(500000));
+    TEST_ASSERT_NOT_NULL(strstr(printed_stats(), "high water 0, dropped 0\n"));
+}
+
+TEST(a_reopened_bus_starts_with_an_empty_queue_so_no_mode_inherits_frames) {
+    TEST_ASSERT_EQUAL_INT(ESP_OK, can_bus_setup(500000));
+    twai_rx_done_event_data_t event = {0};
+    for (unsigned i = 0; i < 20; i++)
+        callbacks.on_rx_done(NODE, &event, NULL);
+    TEST_ASSERT_EQUAL_INT(ESP_OK, can_bus_teardown());
+    TEST_ASSERT_EQUAL_INT(ESP_OK, can_bus_setup(500000));
+    uint8_t data[8];
+    bus_msg_t msg;
+    bus_msg_init(&msg, data, sizeof(data));
+    TEST_ASSERT_TRUE(can_bus_ops.recv(&msg, 0) < 0);
 }
 
 TEST(j2534_bus_off_is_reported_and_bus_on_recovers) {

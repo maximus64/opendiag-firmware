@@ -131,11 +131,30 @@ typedef struct _opendiag_FastInit {
     bool no_response;
 } opendiag_FastInit;
 
-/* Waits up to timeout_ms on the device for a message; zero answers at once. */
+/* Waits up to timeout_ms on the device for a message; zero answers at once.
+ max_messages (wire revision 4): 0 or 1 asks for one message, answered in
+ Response.message, the only form before batching. More than 1 asks a CAN channel for
+ up to that many already received frames in Response.batch (never fewer than
+ one: the wait is for the first frame, not for the batch to fill). The device
+ caps it at Capabilities.read_batch_max. A channel or message that cannot be
+ batched is answered with the single-message reply, so a host handles both. */
 typedef struct _opendiag_Read {
     uint32_t id;
     uint32_t timeout_ms;
+    uint32_t max_messages;
 } opendiag_Read;
+
+typedef PB_BYTES_ARRAY_T(12) opendiag_RxFrame_data_t;
+/* One received CAN frame in a batch, in the order received. The channel's
+ protocol and a zero handle and tx_flags are implied. data is the 4-byte
+ big-endian identifier then the payload, as Message.data is for CAN.
+ indication marks a frame that Message would carry extra_data_index = 0 for. */
+typedef struct _opendiag_RxFrame {
+    uint32_t rx_status;
+    uint32_t timestamp_us;
+    opendiag_RxFrame_data_t data;
+    bool indication;
+} opendiag_RxFrame;
 
 /* Waits up to timeout_ms for threshold channels to become readable; a zero
  threshold or timeout answers at once. */
@@ -198,6 +217,13 @@ typedef struct _opendiag_Capabilities {
     bool full_j2534_compliance;
     uint32_t fast_init_max_data;
     uint32_t repeat_per_channel;
+    /* Most frames Read.max_messages may ask for; 0 or absent: batching is
+ not offered. */
+    uint32_t read_batch_max;
+    /* The smallest receive ring any channel is granted. rx_queue_bytes is the
+ ring a CAN channel asks for first; the one granted is Response.rx_queue_bytes
+ on Connect and LogicalConnect. */
+    uint32_t rx_queue_min_bytes;
 } opendiag_Capabilities;
 
 typedef PB_BYTES_ARRAY_T(255) opendiag_Response_data_t;
@@ -217,6 +243,13 @@ typedef struct _opendiag_Response {
     opendiag_Capabilities capabilities;
     uint32_t millivolts;
     bool repeat_active;
+    /* A batched Read: the frames, oldest first; count is how many. */
+    pb_size_t batch_count;
+    opendiag_RxFrame batch[64];
+    /* On Connect and LogicalConnect: the receive ring size granted to the new
+ channel, in bytes (a power of two between Capabilities.rx_queue_min_bytes
+ and rx_queue_bytes). */
+    uint32_t rx_queue_bytes;
 } opendiag_Response;
 
 
@@ -240,12 +273,13 @@ extern "C" {
 #define opendiag_Voltage_init_default            {0, 0, 0, 0}
 #define opendiag_Ioctl_init_default              {0, 0, 0, {opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default}, {0, {0}}, 0, 0}
 #define opendiag_FastInit_init_default           {0, 0, {0, {0}}, 0}
-#define opendiag_Read_init_default               {0, 0}
+#define opendiag_Read_init_default               {0, 0, 0}
+#define opendiag_RxFrame_init_default            {0, 0, {0, {0}}, 0}
 #define opendiag_Select_init_default             {0, 0, {0, 0, 0, 0, 0}, 0, 0}
 #define opendiag_Request_init_default            {0, {opendiag_Empty_init_default}}
 #define opendiag_ProtocolLimit_init_default      {0, 0, 0, 0}
-#define opendiag_Capabilities_init_default       {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {opendiag_ProtocolLimit_init_default, opendiag_ProtocolLimit_init_default, opendiag_ProtocolLimit_init_default, opendiag_ProtocolLimit_init_default, opendiag_ProtocolLimit_init_default, opendiag_ProtocolLimit_init_default}, 0, 0, 0}
-#define opendiag_Response_init_default           {0, 0, 0, false, opendiag_Message_init_default, 0, {opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default}, {0, {0}}, 0, {0, 0, 0, 0, 0}, "", false, opendiag_Capabilities_init_default, 0, 0}
+#define opendiag_Capabilities_init_default       {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {opendiag_ProtocolLimit_init_default, opendiag_ProtocolLimit_init_default, opendiag_ProtocolLimit_init_default, opendiag_ProtocolLimit_init_default, opendiag_ProtocolLimit_init_default, opendiag_ProtocolLimit_init_default}, 0, 0, 0, 0, 0}
+#define opendiag_Response_init_default           {0, 0, 0, false, opendiag_Message_init_default, 0, {opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default, opendiag_Config_init_default}, {0, {0}}, 0, {0, 0, 0, 0, 0}, "", false, opendiag_Capabilities_init_default, 0, 0, 0, {opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default, opendiag_RxFrame_init_default}, 0}
 #define opendiag_Empty_init_zero                 {0}
 #define opendiag_Target_init_zero                {0}
 #define opendiag_Object_init_zero                {0, 0}
@@ -261,12 +295,13 @@ extern "C" {
 #define opendiag_Voltage_init_zero               {0, 0, 0, 0}
 #define opendiag_Ioctl_init_zero                 {0, 0, 0, {opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero}, {0, {0}}, 0, 0}
 #define opendiag_FastInit_init_zero              {0, 0, {0, {0}}, 0}
-#define opendiag_Read_init_zero                  {0, 0}
+#define opendiag_Read_init_zero                  {0, 0, 0}
+#define opendiag_RxFrame_init_zero               {0, 0, {0, {0}}, 0}
 #define opendiag_Select_init_zero                {0, 0, {0, 0, 0, 0, 0}, 0, 0}
 #define opendiag_Request_init_zero               {0, {opendiag_Empty_init_zero}}
 #define opendiag_ProtocolLimit_init_zero         {0, 0, 0, 0}
-#define opendiag_Capabilities_init_zero          {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {opendiag_ProtocolLimit_init_zero, opendiag_ProtocolLimit_init_zero, opendiag_ProtocolLimit_init_zero, opendiag_ProtocolLimit_init_zero, opendiag_ProtocolLimit_init_zero, opendiag_ProtocolLimit_init_zero}, 0, 0, 0}
-#define opendiag_Response_init_zero              {0, 0, 0, false, opendiag_Message_init_zero, 0, {opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero}, {0, {0}}, 0, {0, 0, 0, 0, 0}, "", false, opendiag_Capabilities_init_zero, 0, 0}
+#define opendiag_Capabilities_init_zero          {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {opendiag_ProtocolLimit_init_zero, opendiag_ProtocolLimit_init_zero, opendiag_ProtocolLimit_init_zero, opendiag_ProtocolLimit_init_zero, opendiag_ProtocolLimit_init_zero, opendiag_ProtocolLimit_init_zero}, 0, 0, 0, 0, 0}
+#define opendiag_Response_init_zero              {0, 0, 0, false, opendiag_Message_init_zero, 0, {opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero, opendiag_Config_init_zero}, {0, {0}}, 0, {0, 0, 0, 0, 0}, "", false, opendiag_Capabilities_init_zero, 0, 0, 0, {opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero, opendiag_RxFrame_init_zero}, 0}
 
 /* Field tags (for use in manual encoding/decoding) */
 #define opendiag_Target_id_tag                   1
@@ -331,6 +366,11 @@ extern "C" {
 #define opendiag_FastInit_no_response_tag        4
 #define opendiag_Read_id_tag                     1
 #define opendiag_Read_timeout_ms_tag             2
+#define opendiag_Read_max_messages_tag           3
+#define opendiag_RxFrame_rx_status_tag           1
+#define opendiag_RxFrame_timestamp_us_tag        2
+#define opendiag_RxFrame_data_tag                3
+#define opendiag_RxFrame_indication_tag          4
 #define opendiag_Select_type_tag                 1
 #define opendiag_Select_channels_tag             2
 #define opendiag_Select_threshold_tag            3
@@ -375,6 +415,8 @@ extern "C" {
 #define opendiag_Capabilities_full_j2534_compliance_tag 12
 #define opendiag_Capabilities_fast_init_max_data_tag 13
 #define opendiag_Capabilities_repeat_per_channel_tag 14
+#define opendiag_Capabilities_read_batch_max_tag 15
+#define opendiag_Capabilities_rx_queue_min_bytes_tag 16
 #define opendiag_Response_status_tag             1
 #define opendiag_Response_id_tag                 2
 #define opendiag_Response_count_tag              3
@@ -386,6 +428,8 @@ extern "C" {
 #define opendiag_Response_capabilities_tag       9
 #define opendiag_Response_millivolts_tag         10
 #define opendiag_Response_repeat_active_tag      11
+#define opendiag_Response_batch_tag              12
+#define opendiag_Response_rx_queue_bytes_tag     13
 
 /* Struct field encoding specification for nanopb */
 #define opendiag_Empty_FIELDLIST(X, a) \
@@ -517,9 +561,18 @@ X(a, STATIC,   SINGULAR, BOOL,     no_response,       4)
 
 #define opendiag_Read_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, UINT32,   id,                1) \
-X(a, STATIC,   SINGULAR, UINT32,   timeout_ms,        2)
+X(a, STATIC,   SINGULAR, UINT32,   timeout_ms,        2) \
+X(a, STATIC,   SINGULAR, UINT32,   max_messages,      3)
 #define opendiag_Read_CALLBACK NULL
 #define opendiag_Read_DEFAULT NULL
+
+#define opendiag_RxFrame_FIELDLIST(X, a) \
+X(a, STATIC,   SINGULAR, UINT32,   rx_status,         1) \
+X(a, STATIC,   SINGULAR, UINT32,   timestamp_us,      2) \
+X(a, STATIC,   SINGULAR, BYTES,    data,              3) \
+X(a, STATIC,   SINGULAR, BOOL,     indication,        4)
+#define opendiag_RxFrame_CALLBACK NULL
+#define opendiag_RxFrame_DEFAULT NULL
 
 #define opendiag_Select_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, UINT32,   type,              1) \
@@ -599,7 +652,9 @@ X(a, STATIC,   SINGULAR, UINT32,   tx_queue_messages,  10) \
 X(a, STATIC,   REPEATED, MESSAGE,  protocols,        11) \
 X(a, STATIC,   SINGULAR, BOOL,     full_j2534_compliance,  12) \
 X(a, STATIC,   SINGULAR, UINT32,   fast_init_max_data,  13) \
-X(a, STATIC,   SINGULAR, UINT32,   repeat_per_channel,  14)
+X(a, STATIC,   SINGULAR, UINT32,   repeat_per_channel,  14) \
+X(a, STATIC,   SINGULAR, UINT32,   read_batch_max,   15) \
+X(a, STATIC,   SINGULAR, UINT32,   rx_queue_min_bytes,  16)
 #define opendiag_Capabilities_CALLBACK NULL
 #define opendiag_Capabilities_DEFAULT NULL
 #define opendiag_Capabilities_protocols_MSGTYPE opendiag_ProtocolLimit
@@ -615,12 +670,15 @@ X(a, STATIC,   REPEATED, UINT32,   channels,          7) \
 X(a, STATIC,   SINGULAR, STRING,   text,              8) \
 X(a, STATIC,   OPTIONAL, MESSAGE,  capabilities,      9) \
 X(a, STATIC,   SINGULAR, UINT32,   millivolts,       10) \
-X(a, STATIC,   SINGULAR, BOOL,     repeat_active,    11)
+X(a, STATIC,   SINGULAR, BOOL,     repeat_active,    11) \
+X(a, STATIC,   REPEATED, MESSAGE,  batch,            12) \
+X(a, STATIC,   SINGULAR, UINT32,   rx_queue_bytes,   13)
 #define opendiag_Response_CALLBACK NULL
 #define opendiag_Response_DEFAULT NULL
 #define opendiag_Response_message_MSGTYPE opendiag_Message
 #define opendiag_Response_config_MSGTYPE opendiag_Config
 #define opendiag_Response_capabilities_MSGTYPE opendiag_Capabilities
+#define opendiag_Response_batch_MSGTYPE opendiag_RxFrame
 
 extern const pb_msgdesc_t opendiag_Empty_msg;
 extern const pb_msgdesc_t opendiag_Target_msg;
@@ -638,6 +696,7 @@ extern const pb_msgdesc_t opendiag_Voltage_msg;
 extern const pb_msgdesc_t opendiag_Ioctl_msg;
 extern const pb_msgdesc_t opendiag_FastInit_msg;
 extern const pb_msgdesc_t opendiag_Read_msg;
+extern const pb_msgdesc_t opendiag_RxFrame_msg;
 extern const pb_msgdesc_t opendiag_Select_msg;
 extern const pb_msgdesc_t opendiag_Request_msg;
 extern const pb_msgdesc_t opendiag_ProtocolLimit_msg;
@@ -661,6 +720,7 @@ extern const pb_msgdesc_t opendiag_Response_msg;
 #define opendiag_Ioctl_fields &opendiag_Ioctl_msg
 #define opendiag_FastInit_fields &opendiag_FastInit_msg
 #define opendiag_Read_fields &opendiag_Read_msg
+#define opendiag_RxFrame_fields &opendiag_RxFrame_msg
 #define opendiag_Select_fields &opendiag_Select_msg
 #define opendiag_Request_fields &opendiag_Request_msg
 #define opendiag_ProtocolLimit_fields &opendiag_ProtocolLimit_msg
@@ -669,7 +729,7 @@ extern const pb_msgdesc_t opendiag_Response_msg;
 
 /* Maximum encoded size of messages (where known) */
 #define OPENDIAG_J2534_PB_H_MAX_SIZE             opendiag_Response_size
-#define opendiag_Capabilities_size               230
+#define opendiag_Capabilities_size               243
 #define opendiag_Config_size                     12
 #define opendiag_Connect_size                    42
 #define opendiag_Empty_size                      0
@@ -682,11 +742,12 @@ extern const pb_msgdesc_t opendiag_Response_msg;
 #define opendiag_Periodic_size                   4182
 #define opendiag_ProtocolLimit_size              24
 #define opendiag_Queue_size                      4176
-#define opendiag_Read_size                       12
+#define opendiag_Read_size                       18
 #define opendiag_RepeatMessage_size              32
 #define opendiag_Repeat_size                     120
 #define opendiag_Request_size                    4185
-#define opendiag_Response_size                   5295
+#define opendiag_Response_size                   7234
+#define opendiag_RxFrame_size                    28
 #define opendiag_Select_size                     48
 #define opendiag_Target_size                     6
 #define opendiag_Voltage_size                    24
