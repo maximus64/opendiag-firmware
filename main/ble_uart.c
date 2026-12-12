@@ -651,6 +651,22 @@ static void print_conn_desc(struct ble_gap_conn_desc *desc) {
              desc->sec_state.bonded);
 }
 
+/*
+ * Ask for the 2M PHY both ways. A notification then takes half the air time,
+ * which is what bounds a stream of them - an ELM327 monitor, say - more than
+ * the connection interval does. It is a preference, not a demand: a central
+ * without 2M (iPhones before the 8, older adapters) keeps 1M and the
+ * connection carries on unchanged.
+ */
+static void phy_request(uint16_t handle) {
+    int rc = ble_gap_set_prefered_le_phy(handle, BLE_GAP_LE_PHY_2M_MASK,
+                                         BLE_GAP_LE_PHY_2M_MASK,
+                                         BLE_GAP_LE_PHY_CODED_ANY);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "2M PHY request not sent, rc=%d", rc);
+    }
+}
+
 static void conn_params_request(uint16_t handle) {
     /* Interval in 1.25 ms units, timeout in 10 ms units. */
     struct ble_gap_upd_params params = {
@@ -718,6 +734,10 @@ static int gap_event_handler(struct ble_gap_event *event, void *arg) {
 
             connected = 1;
             conn_handle = event->connect.conn_handle;
+
+            /* Now rather than with the parameter request after encryption, so
+             * the two link layer procedures do not overlap. */
+            phy_request(event->connect.conn_handle);
 
             if (!desc.sec_state.encrypted) {
                 rc = ble_gap_security_initiate(event->connect.conn_handle);
@@ -848,6 +868,12 @@ static int gap_event_handler(struct ble_gap_event *event, void *arg) {
         }
         print_conn_desc(&desc);
         return rc;
+
+    case BLE_GAP_EVENT_PHY_UPDATE_COMPLETE:
+        ESP_LOGI(TAG, "PHY update; status=%d tx=%u rx=%u",
+                 event->phy_updated.status, event->phy_updated.tx_phy,
+                 event->phy_updated.rx_phy);
+        return 0;
 
     case BLE_GAP_EVENT_ADV_COMPLETE:
         ESP_LOGI(TAG, "advertising ended; reason=%d",
@@ -1152,6 +1178,30 @@ void ble_uart_get_rx_stats(uint32_t *bytes, uint32_t *widest,
     if (refused) {
         *refused = g_rx_oversize + g_rx_flatten_err;
     }
+}
+
+bool ble_uart_conn_info(ble_uart_conn_info_t *out) {
+    struct ble_gap_conn_desc desc;
+    uint16_t handle = conn_handle;
+    uint8_t tx_phy, rx_phy;
+
+    if (!connected || ble_gap_conn_find(handle, &desc) != 0) {
+        return false;
+    }
+
+    memset(out, 0, sizeof(*out));
+    out->mtu = ble_att_mtu(handle);
+    out->interval_1250us = desc.conn_itvl;
+    out->latency = desc.conn_latency;
+    out->timeout_10ms = desc.supervision_timeout;
+    out->encrypted = desc.sec_state.encrypted;
+    out->bonded = desc.sec_state.bonded;
+    /* An HCI round trip; left unknown if the controller will not say. */
+    if (ble_gap_read_le_phy(handle, &tx_phy, &rx_phy) == 0) {
+        out->tx_phy = tx_phy;
+        out->rx_phy = rx_phy;
+    }
+    return true;
 }
 
 void ble_uart_send(const char *buffer, size_t size) {

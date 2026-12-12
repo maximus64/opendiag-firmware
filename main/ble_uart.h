@@ -36,6 +36,27 @@ void ble_uart_get_notify_stats(uint32_t *dropped, uint32_t *retries);
 void ble_uart_get_rx_stats(uint32_t *bytes, uint32_t *widest,
                            uint32_t *refused);
 
+/**
+ * @brief The terms the central settled on for this connection.
+ *
+ * What bounds the link's throughput is decided at connect and afterwards, by
+ * the central as much as by us, so a throughput figure means little without
+ * these beside it.
+ */
+typedef struct {
+    uint16_t mtu;             /**< ATT MTU; a notification carries mtu - 3. */
+    uint16_t interval_1250us; /**< Connection interval, 1.25 ms units. */
+    uint16_t latency;         /**< Peripheral latency, in events. */
+    uint16_t timeout_10ms;    /**< Supervision timeout, 10 ms units. */
+    uint8_t tx_phy;           /**< 1 = 1M, 2 = 2M, 3 = coded; 0 unknown. */
+    uint8_t rx_phy;
+    bool encrypted;
+    bool bonded;
+} ble_uart_conn_info_t;
+
+/** @brief Fill @p out for the current connection. False when there is none. */
+bool ble_uart_conn_info(ble_uart_conn_info_t *out);
+
 void ble_uart_print_trace(void);
 
 #if CONFIG_OPENDIAG_BLE_TRACE

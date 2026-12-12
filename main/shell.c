@@ -1539,8 +1539,29 @@ static void ble_command(int argc, char **argv) {
     printf("  bonded phones: %d\n", ble_uart_bond_count());
     printf("  pairing window: %s\n",
            ble_uart_pairing_window_open() ? "OPEN" : "closed");
-    printf("  advertising: %s\n", ble_adv_state_name(ble_uart_adv_state()));
+    /* Not advertising at all while a client holds the link, and the state
+     * last set is only recomputed when it leaves; printing it would show how
+     * the unit advertised when this client connected. */
+    if (ble_uart_is_connected())
+        printf("  advertising: off while a client is connected\n");
+    else
+        printf("  advertising: %s\n", ble_adv_state_name(ble_uart_adv_state()));
     printf("  connected: %s\n", ble_uart_is_connected() ? "yes" : "no");
+
+    ble_uart_conn_info_t info;
+    if (ble_uart_conn_info(&info)) {
+        static const char *const phy[] = {"?", "1M", "2M", "coded"};
+
+        printf("  mtu: %u\n", info.mtu);
+        printf("  interval: %u.%02u ms\n", info.interval_1250us * 125u / 100u,
+               info.interval_1250us * 125u % 100u);
+        printf("  latency: %u\n", info.latency);
+        printf("  supervision timeout: %u ms\n", info.timeout_10ms * 10u);
+        printf("  phy: tx %s, rx %s\n", phy[info.tx_phy > 3 ? 0 : info.tx_phy],
+               phy[info.rx_phy > 3 ? 0 : info.rx_phy]);
+        printf("  encrypted: %s, bonded: %s\n", info.encrypted ? "yes" : "no",
+               info.bonded ? "yes" : "no");
+    }
 }
 
 /**
