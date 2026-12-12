@@ -15,6 +15,7 @@
 #include "board.h"
 #include "board_features.h"
 #include "can_bus.h"
+#include "can_load.h"
 #include "comm_iface.h"
 #include "common.h"
 #include "elm327_at.h"
@@ -1285,6 +1286,193 @@ static void rxstat_command(int argc, char **argv) {
            clear ? " (cleared)" : "");
 }
 
+/** The default id of a `can load` frame. Arbitrary; any id the receiver
+ *  passes will do, since nothing else is on a bench bus. */
+#define CAN_LOAD_DEFAULT_ID 0x123u
+
+/** Longest `can load` run. An hour is past any bench step. */
+#define CAN_LOAD_MAX_SECONDS 3600
+
+/** How often a running `can load` reports, so a socket reader can tell a long
+ *  run from a device that has stopped. */
+#define CAN_LOAD_REPORT_US 1000000
+
+/** A key other than the line ending of the command itself stops a run. */
+static bool can_load_key_pressed(void) {
+    int c = getchar();
+
+    if (c == EOF) {
+        clearerr(stdin);
+        return false;
+    }
+    return c != '\r' && c != '\n';
+}
+
+/** The CAN claim's bit rate and mode, from the same table `ctrl BUS` reads. */
+static bool can_load_claim(uint32_t *bitrate, bool *listen_only) {
+    vif_bus_claim_t claims[VIF_BUS_GROUPS];
+
+    vif_bus_info(claims);
+    for (size_t i = 0; i < VIF_BUS_GROUPS; i++) {
+        if (claims[i].bus == VIF_BUS_CAN &&
+            claims[i].owner == VIF_OWNER_SHELL) {
+            *bitrate = claims[i].bitrate;
+            *listen_only = claims[i].listen_only;
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * @brief `can load <percent> <seconds> [id]`: hold the bus at a set load.
+ *
+ * Bench traffic for a second adapter's receive path. Every frame is the same
+ * id with eight bytes, a counter and its complement (see can_load_payload()),
+ * so the receiver can count what it lost. Frames are released by the bits
+ * they really cost on the wire, stuffing included, so the asked load is the
+ * share of time the bus is busy.
+ *
+ * It runs on the shell's own task, because vif lets only the claim holder's
+ * task inside a driver; a background sender would be a second thread in the
+ * TWAI driver. Any key stops it early. Releases are checked once a tick, so
+ * within a millisecond the frames go back to back and the load is exact over
+ * any window from a millisecond up.
+ *
+ * The summary is one counter a line for the bench script to parse.
+ */
+static void can_load_command(int argc, char **argv) {
+    vif_bus_cfg_t cfg = {.bitrate = 500000};
+    uint8_t data[8];
+    bus_msg_t msg;
+    uint32_t bitrate = 0, id = CAN_LOAD_DEFAULT_ID, counter = 0;
+    uint64_t bits = 0, run_us, elapsed = 0;
+    int64_t started, now, next_report;
+    const char *stopped = "time";
+    bool listen_only = false, opened_here, done = false;
+    int percent, seconds, rc = 0;
+    char *end;
+
+    if (argc < 4 || argc > 5) {
+        printf("Usage: can load <percent 1-100> <seconds> [id]\n");
+        return;
+    }
+    percent = atoi(argv[2]);
+    seconds = atoi(argv[3]);
+    if (percent < 1 || percent > 100 || seconds < 1 ||
+        seconds > CAN_LOAD_MAX_SECONDS) {
+        printf("can load: percent 1-100, seconds 1-%d\n", CAN_LOAD_MAX_SECONDS);
+        return;
+    }
+    if (argc == 5) {
+        id = (uint32_t)strtoul(argv[4], &end, 16);
+        if (*end || id > CAN_EFF_MASK) {
+            printf("can load: id is hex, at most 1FFFFFFF\n");
+            return;
+        }
+        /* An id that does not fit eleven bits can only be extended. */
+        if (id > CAN_SFF_MASK)
+            id |= CAN_EFF_FLAG;
+    }
+
+    opened_here = !vif_bus_is_open(VIF_OWNER_SHELL, VIF_BUS_CAN);
+    if (!shell_bus_ready(VIF_BUS_CAN, &cfg))
+        return;
+    if (!can_load_claim(&bitrate, &listen_only) || !bitrate) {
+        printf("can load: no CAN claim to send on\n");
+        goto out;
+    }
+    if (listen_only) {
+        printf("can load: CAN is listen-only (canport aux); use canport obd\n");
+        goto out;
+    }
+
+    printf("can load: %d%% of %lu bit/s for %d s, id %lX; any key stops\n",
+           percent, (unsigned long)bitrate, seconds,
+           (unsigned long)(id & CAN_EFF_MASK));
+    fflush(stdout);
+
+    run_us = (uint64_t)seconds * 1000000u;
+    started = esp_timer_get_time();
+    next_report = started + CAN_LOAD_REPORT_US;
+
+    while (!done) {
+        struct can_frame f = {.id = id, .dlc = 8};
+        uint64_t due, frame_bits;
+        uint32_t flags = 0;
+
+        now = esp_timer_get_time();
+        if (now >= next_report) {
+            elapsed = (uint64_t)(now - started);
+            printf("can load: %" PRIu64 " s, %lu frames, %u.%u%%\n",
+                   elapsed / 1000000u, (unsigned long)counter,
+                   can_load_permille(bits, elapsed, bitrate) / 10,
+                   can_load_permille(bits, elapsed, bitrate) % 10);
+            fflush(stdout);
+            next_report += CAN_LOAD_REPORT_US;
+        }
+
+        due = can_load_due_us(bits, bitrate, (unsigned)percent);
+        if (due >= run_us)
+            break; /* the last frame that fits went out with WAIT_DONE */
+        if ((uint64_t)(now - started) < due) {
+            if (can_load_key_pressed()) {
+                stopped = "key";
+                break;
+            }
+            vTaskDelay(1);
+            continue;
+        }
+        /* At 100% the loop never sleeps, so look for a key here too. */
+        if ((counter & 63u) == 0 && can_load_key_pressed()) {
+            stopped = "key";
+            break;
+        }
+
+        can_load_payload(counter, data);
+        memcpy(f.data, data, sizeof(data));
+        frame_bits = can_frame_wire_bits(&f);
+
+        /* The last frame waits for the controller to finish everything
+         * queued, so the elapsed time ends when the bus goes quiet. */
+        if (can_load_due_us(bits + frame_bits, bitrate, (unsigned)percent) >=
+            run_us) {
+            flags = BUS_TX_WAIT_DONE;
+            done = true;
+        }
+
+        bus_msg_tx(&msg, data, sizeof(data), id);
+        rc = vif_bus_send(VIF_OWNER_SHELL, VIF_BUS_CAN, &msg, flags);
+        if (rc != 0) {
+            /* No ACK fills the queue and the send times out: the other end
+             * is missing, unpowered, or listen-only, or the bus is open. */
+            stopped = "error";
+            break;
+        }
+        bits += frame_bits;
+        counter++;
+    }
+    elapsed = (uint64_t)(esp_timer_get_time() - started);
+
+    printf("can-load\n");
+    printf("  percent-asked    %d\n", percent);
+    printf("  bitrate          %lu\n", (unsigned long)bitrate);
+    printf("  id               %lX\n", (unsigned long)(id & CAN_EFF_MASK));
+    printf("  frames           %lu\n", (unsigned long)counter);
+    printf("  wire-bits        %" PRIu64 "\n", bits);
+    printf("  elapsed-us       %" PRIu64 "\n", elapsed);
+    printf("  load-permille    %u\n",
+           can_load_permille(bits, elapsed, bitrate));
+    printf("  frames-per-s     %" PRIu64 "\n",
+           elapsed ? (uint64_t)counter * 1000000u / elapsed : 0);
+    printf("  stopped          %s\n", stopped);
+    printf("  send-error       %d\n", rc);
+
+out:
+    if (opened_here)
+        vif_bus_close(VIF_OWNER_SHELL, VIF_BUS_CAN);
+}
+
 /**
  * @brief Command handler for 'can'
  *
@@ -1294,6 +1482,11 @@ static void rxstat_command(int argc, char **argv) {
 static void can_command(int argc, char **argv) {
     vif_bus_cfg_t cfg = {.bitrate = 500000};
     int cycles = 1000;
+
+    if (argc > 1 && strcmp(argv[1], "load") == 0) {
+        can_load_command(argc, argv);
+        return;
+    }
 
     if (argc > 1 && strcmp(argv[1], "stats") == 0) {
         /* The controller is one peripheral whoever opened it, so this reports
@@ -1568,7 +1761,7 @@ const shell_command_t commands[] = {
 #endif
     {"can", can_command,
      "CAN. Usage: can [cycles] - bring up/tear down loop; can stats - "
-     "controller counters"},
+     "controller counters; can load <percent> <seconds> [id] - bench traffic"},
     {"rxstat", rxstat_command,
      "Receive buffering counters. Usage: rxstat [clear]"},
     {"ble", ble_command,

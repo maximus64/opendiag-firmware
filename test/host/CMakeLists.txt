@@ -130,6 +130,7 @@ set(SUITES
     test_j1850_vpw_codec
     test_kline_codec
     test_kline_codec_cov
+    test_can_load
     test_kline_init_cov
     test_kline_api_cov
     test_utility_cov
@@ -184,6 +185,7 @@ set(test_j1850_vpw_codec_FW ${FW_DIR}/j1850_vpw_codec.c
     ${FW_DIR}/j1850_common.c)
 set(test_kline_codec_FW     ${FW_DIR}/kline_codec.c
     ${FW_DIR}/bus.c)
+set(test_can_load_FW       ${FW_DIR}/can_load.c)
 set(test_slcan_FW
     ${FW_DIR}/comm_iface.c
     ${FW_DIR}/kline_codec.c

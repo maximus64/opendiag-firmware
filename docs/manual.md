@@ -533,6 +533,7 @@ for the list of commands.
 | `pinoff` | Release every pin the shell holds |
 | `hsvsense` | Show the measured high-side output voltage |
 | `kline …`, `j1850 …`, `vpw …`, `can …` | Per-bus test tools. Run one with no arguments, or see `help`, for its options. |
+| `can load <percent> <seconds> [id]` | Put bench traffic on the CAN bus at a set load, for testing another adapter's receive path. Sends 8-byte frames on one id (hex, default `123`; above `7FF` is sent as 29-bit) carrying a 32-bit counter and its inverse, paced by each frame's real length on the wire so the load is the share of time the bus is busy. Opens CAN at 500 kbit/s unless the shell already holds it. Prints progress each second and a summary at the end. Any key stops it early. Needs a second node on the bus to acknowledge the frames, and refuses `canport aux` |
 | `comm`, `heap`, `tasks` | Internal diagnostics |
 | `hscal`, `vbattcal`, `calset` | Factory voltage calibration. **Don't run these unless you're recalibrating the unit**, because they overwrite its stored calibration. |
 
