@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Repeat-message acceptance tests through actual DLLs and the firmware core.
+"""Repeat-message and receive-batching acceptance tests through actual DLLs and the firmware core.
 
 The transport peer dispatches into the real firmware core. See
 docs/j2534_repeat_messages_tests.md for the physical validation boundary.
@@ -189,8 +189,8 @@ class Session:
             self.channel, c.byref(message), c.byref(identifier), interval), "StartPeriodicMsg")
         return identifier.value
 
-    def filter(self, kind=1):
-        mask, pattern, identifier = self.message(b"\0"), self.message(b"\0"), U32()
+    def filter(self, kind=1, width=1):
+        mask, pattern, identifier = self.message(bytes(width)), self.message(bytes(width)), U32()
         arguments = [self.channel, kind, c.byref(mask), c.byref(pattern)]
         if self.version == "0404":
             arguments.append(None)
@@ -229,6 +229,25 @@ class Session:
         else:
             data = bytes(message.DataBuffer[:message.DataLength])
         return status, count.value, data, message.RxStatus
+
+
+class ChannelSet(PackedStructure):
+    _fields_ = [("ChannelCount", U32), ("ChannelThreshold", U32), ("ChannelList", c.POINTER(U32))]
+
+
+def read_many(session, count, timeout=0, size=64):
+    """One PassThruReadMsgs for `count` messages: (status, [(data, rx_status)])."""
+    buffers = [session.message(bytes(size)) for _ in range(count)]
+    messages = (session.message_type * count)(*buffers)
+    got = U32(count)
+    status = session.api.PassThruReadMsgs(session.channel, messages, c.byref(got), timeout)
+    received = []
+    for message in list(messages)[:got.value]:
+        if session.version == "0404":
+            received.append((bytes(message.Data[:message.DataSize]), message.RxStatus))
+        else:
+            received.append((bytes(message.DataBuffer[:message.DataLength]), message.RxStatus))
+    return status, received
 
 
 class ContractTests(unittest.TestCase):
@@ -1052,6 +1071,153 @@ class IntegrationTests(ContractTests):
             self.assertEqual(firmware.sent(), [])
         finally:
             firmware.stop()
+
+
+class ReceiveBatchingTests(ContractTests):
+    """The driver's fetch-ahead queue against the real firmware core: the firmware answers a
+    Read that asks for a batch, and the driver serves the application from what it fetched."""
+    ID = bytes.fromhex("00 00 07 e8")
+    EMPTY, OVERFLOW, BUFFER_OVERFLOW = 0x10, 0x12, 0x40
+
+    @contextmanager
+    def can(self, version):
+        with self.session(5, version=version) as (session, firmware):
+            session.filter(width=4)
+            yield session, firmware
+
+    def frames(self, firmware, numbers):
+        for number in numbers:
+            firmware.inject(self.ID + bytes([number]), protocol=5)
+            firmware.advance(1)
+
+    def test_one_message_at_a_time_costs_one_device_read_per_batch(self):
+        for version in ("0404", "0500"):
+            with self.subTest(version=version), self.can(version) as (session, firmware):
+                self.frames(firmware, range(40))
+                firmware.calls.clear()
+                for number in range(40):
+                    status, received = read_many(session, 1)
+                    self.assertEqual((status, [data for data, _ in received]),
+                                     (0, [self.ID + bytes([number])]), number)
+                self.assertEqual(read_many(session, 1), (self.EMPTY, []))
+                asked = firmware.device_reads()
+                # Two batches to take 40 frames and one more to find the ring empty.
+                self.assertTrue(all(count > 1 for count in asked), asked)
+                self.assertLessEqual(len(asked), 4, asked)
+
+    def test_a_count_above_the_queue_takes_it_and_the_next_batch_in_order(self):
+        for version in ("0404", "0500"):
+            with self.subTest(version=version), self.can(version) as (session, firmware):
+                self.frames(firmware, range(40))
+                status, received = read_many(session, 40)
+                self.assertEqual(status, 0)
+                taken = [data[4] for data, _ in received]
+                if version == "0404":
+                    # The 04.04 shim takes at most 32 messages per endpoint in one call (its
+                    # own limit, `drained` in pump()); the rest comes with the next read.
+                    self.assertEqual(len(taken), 32)
+                    taken += [data[4] for data, _ in read_many(session, 40)[1]]
+                self.assertEqual(taken, list(range(40)))
+
+    def test_clear_rx_drops_the_frames_fetched_ahead(self):
+        for version in ("0404", "0500"):
+            with self.subTest(version=version), self.can(version) as (session, firmware):
+                self.frames(firmware, range(10))
+                self.assertEqual(read_many(session, 1)[0], 0)  # fetches all ten; nine stay queued
+                self.assertEqual(session.ioctl(8), 0)
+                self.assertEqual(read_many(session, 1), (self.EMPTY, []))
+                self.frames(firmware, [77])
+                status, received = read_many(session, 5)
+                self.assertEqual((status, [data[4] for data, _ in received]), (0, [77]))
+
+    def test_a_data_rate_change_drops_the_frames_fetched_ahead(self):
+        for version in ("0404", "0500"):
+            with self.subTest(version=version), self.can(version) as (session, firmware):
+                self.frames(firmware, range(10))
+                self.assertEqual(read_many(session, 1)[0], 0)  # fetches all ten; nine stay queued
+                # DATA_RATE (1) retimes the CAN channel; the firmware empties its ring on the retime.
+                self.assertEqual(session.config(1, 250000), 0)
+                self.assertEqual(read_many(session, 1), (self.EMPTY, []))
+                self.frames(firmware, [77])
+                status, received = read_many(session, 5)
+                self.assertEqual((status, [data[4] for data, _ in received]), (0, [77]))
+
+    def test_a_frame_marked_as_following_a_loss_ends_the_read_and_the_rest_stays(self):
+        with self.can("0500") as (session, firmware):
+            self.frames(firmware, range(3))
+            firmware.inject_lost(self.ID + b"\x03")
+            self.frames(firmware, [4, 5])
+            status, received = read_many(session, 10)
+            self.assertEqual(status, self.OVERFLOW)
+            self.assertEqual([data[4] for data, _ in received], [0, 1, 2, 3])
+            self.assertEqual([flags & self.BUFFER_OVERFLOW for _, flags in received],
+                             [0, 0, 0, self.BUFFER_OVERFLOW])
+            status, received = read_many(session, 10)
+            self.assertEqual((status, [data[4] for data, _ in received]), (0, [4, 5]))
+
+    def test_a_loss_with_nothing_stored_after_it_is_reported_once(self):
+        with self.can("0500") as (session, firmware):
+            self.frames(firmware, range(2))
+            firmware.inject_lost(self.ID)
+            status, received = read_many(session, 10)
+            self.assertEqual((status, [data[4] for data, _ in received]), (self.OVERFLOW, [0, 1]))
+            self.assertEqual(read_many(session, 10), (self.EMPTY, []))
+
+    def test_a_buffer_too_small_for_a_frame_keeps_the_frames_after_it(self):
+        with self.can("0500") as (session, firmware):
+            self.frames(firmware, range(5))
+            buffers = [session.message(bytes(2 if i == 2 else 64)) for i in range(4)]
+            messages = (session.message_type * 4)(*buffers)
+            got = U32(4)
+            status = session.api.PassThruReadMsgs(session.channel, messages, c.byref(got), 0)
+            self.assertEqual((status, got.value), (0x23, 3))
+            status, received = read_many(session, 10)
+            self.assertEqual((status, [data[4] for data, _ in received]), (0, [3, 4]))
+
+    def test_a_logical_channel_beside_raw_can_is_read_apart_from_it(self):
+        # Raw frames batch on the physical channel; an ISO 15765 payload is reassembled by the
+        # firmware and comes in the single-message form on its own channel.
+        with self.can("0500") as (session, firmware):
+            physical = session.channel
+            api = session.api.PassThruLogicalConnect
+            api.argtypes = [U32, U32, U32, c.c_void_p, c.POINTER(U32)]
+            api.restype = c.c_int32
+            descriptor = LogicalDescriptor()
+            descriptor.LocalAddress[:4] = (0x7e8).to_bytes(4, "big")
+            descriptor.RemoteAddress[:4] = (0x7e0).to_bytes(4, "big")
+            logical = U32()
+            self.assertEqual(api(physical, 0x200, 0, c.byref(descriptor), c.byref(logical)), 0)
+            for number in range(10):
+                firmware.inject(bytes.fromhex("00 00 01 23") + bytes([number]), protocol=5)
+                firmware.advance(1)
+            firmware.inject(bytes.fromhex("00 00 07 e8 02 41 00"), protocol=5)
+            session.channel = logical.value
+            status, received = read_many(session, 4)
+            self.assertEqual(status, 0)
+            self.assertEqual([data[-2:] for data, _ in received], [bytes.fromhex("41 00")])
+            self.assertEqual(read_many(session, 4), (self.EMPTY, []))
+            session.channel = physical
+            status, received = read_many(session, 20)
+            self.assertEqual(status, 0)
+            raw = [data[4] for data, _ in received if data[:4] == bytes.fromhex("00 00 01 23")]
+            self.assertEqual(raw, list(range(10)))
+
+    def test_select_counts_the_fetched_frames_without_asking_the_device(self):
+        with self.can("0500") as (session, firmware):
+            self.frames(firmware, range(3))
+            self.assertEqual(read_many(session, 1)[0], 0)  # two stay queued
+            firmware.calls.clear()
+            ids = (U32 * 1)(session.channel)
+            channels = ChannelSet(1, 1, ids)
+            select = session.api.PassThruSelect
+            select.argtypes = [c.POINTER(ChannelSet), U32, U32]
+            select.restype = c.c_int32
+            self.assertEqual(select(c.byref(channels), 1, 0), 0)
+            self.assertEqual(channels.ChannelCount, 1)
+            self.assertNotIn("select", [name for name, _ in firmware.calls])
+            self.assertEqual(read_many(session, 5)[0], 0)
+            channels.ChannelCount = 1
+            self.assertEqual(select(c.byref(channels), 1, 0), self.EMPTY)
 
 
 if __name__ == "__main__":

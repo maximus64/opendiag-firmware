@@ -118,6 +118,14 @@ static struct {
          * backstop prompted, and how many of those found work to do. */
         uint32_t backstop_polls;
         uint32_t backstop_work;
+
+        /* Link task only; the shell reads them. The longest one poll() took,
+         * and the longest the task took to come back to poll() after a poll
+         * that found work (the drain that fell behind). Microseconds. */
+        uint32_t poll_max_us;
+        uint32_t gap_max_us;
+        int64_t last_poll_end_us;
+        bool last_poll_worked;
     } link;
 } g;
 
@@ -547,7 +555,21 @@ static void link_task(void *param) {
         }
         if (fe->poll) {
             uint32_t before = fe->progress ? fe->progress() : 0;
+            int64_t start = esp_timer_get_time();
+
+            if (g.link.last_poll_worked) {
+                uint32_t gap = (uint32_t)(start - g.link.last_poll_end_us);
+
+                if (gap > g.link.gap_max_us)
+                    g.link.gap_max_us = gap;
+            }
             fe->poll();
+            g.link.last_poll_end_us = esp_timer_get_time();
+            uint32_t took = (uint32_t)(g.link.last_poll_end_us - start);
+
+            if (took > g.link.poll_max_us)
+                g.link.poll_max_us = took;
+            g.link.last_poll_worked = fe->progress && fe->progress() != before;
             if (backstop && !n) {
                 g.link.backstop_polls++;
                 if (fe->progress && fe->progress() != before)
@@ -1526,4 +1548,15 @@ void vif_print_debug_info(void) {
         printf("  %-8s %-20s %-4d %-4d\n", vif_owner_name((vif_owner_t)i),
                snap[i].buses, snap[i].hs, snap[i].ls);
     }
+}
+
+vif_link_timing_t vif_link_timing(bool reset) {
+    vif_link_timing_t timing = {.poll_max_us = g.link.poll_max_us,
+                                .gap_max_us = g.link.gap_max_us};
+
+    if (reset) {
+        g.link.poll_max_us = 0;
+        g.link.gap_max_us = 0;
+    }
+    return timing;
 }

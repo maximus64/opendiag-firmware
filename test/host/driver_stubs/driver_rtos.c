@@ -64,6 +64,10 @@ void vQueueDelete(QueueHandle_t q) {
     q->data = NULL;
     driver_live_objects--;
 }
+UBaseType_t uxQueueMessagesWaitingFromISR(QueueHandle_t q) {
+    TEST_ASSERT_FALSE(q->deleted);
+    return q->count;
+}
 BaseType_t xQueueReset(QueueHandle_t q) {
     TEST_ASSERT_FALSE(q->deleted);
     q->count = 0;

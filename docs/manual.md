@@ -333,6 +333,9 @@ sent on an ISO-TP channel refuses it, so stop that message first.
 Battery voltage reads, programming voltage on the connector pins, and periodic messages are
 supported. This is a working subset of J2534, not a certified implementation. SCI isn't supported.
 
+Developers writing their own J2534 host, or changing the firmware's J2534 code, will find the wire
+protocol, the receive buffering and the batched reads in the [J2534 interface](j2534.md) page.
+
 ### Installing
 
 1. Download `opendiag-j2534-driver-windows-x86.zip` (32-bit applications) or
@@ -507,6 +510,7 @@ for the list of commands.
 | `ble pair` | Open the Bluetooth pairing window |
 | `ble forget` | Forget every paired phone |
 | `vif` | Show open buses, energised pins, and who holds each |
+| `rxstat` / `rxstat clear` | Show how the CAN receive path is coping: the interrupt queue, each open J2534 channel's buffer, and how long the link task took. `clear` zeroes the timing marks. See [Receive buffering](j2534.md#receive-buffering-and-batched-reads) |
 | `vbatt` | Show the vehicle battery voltage |
 | `reboot` | Restart the adapter |
 | `reboot dl` | Restart into firmware-download mode |

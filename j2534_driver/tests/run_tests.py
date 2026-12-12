@@ -340,9 +340,33 @@ def test_config_override(native_path, legacy_path, peer):
     print("PASS config errors clear scan results and remain available through both open APIs")
 
 
+class Packed(ctypes.Structure):
+    _pack_ = 1
+    _layout_ = "ms"
+
+
+class Message(Packed):
+    _fields_ = [(name, ctypes.c_uint32) for name in (
+        "ProtocolID", "MsgHandle", "RxStatus", "TxFlags", "Timestamp", "DataLength",
+        "ExtraDataIndex")] + [("DataBuffer", ctypes.POINTER(ctypes.c_ubyte)),
+                              ("DataBufferSize", ctypes.c_uint32)]
+
+
+class Resource(Packed):
+    _fields_ = [("Connector", ctypes.c_uint32), ("NumOfResources", ctypes.c_uint32),
+                ("ResourceListPtr", ctypes.POINTER(ctypes.c_uint32))]
+
+
+class ChannelSet(Packed):
+    _fields_ = [("ChannelCount", ctypes.c_uint32), ("ChannelThreshold", ctypes.c_uint32),
+                ("ChannelList", ctypes.POINTER(ctypes.c_uint32))]
+
+
 def test_contract_mismatch(native_path, legacy_path, peer):
     """A protocol mismatch must name the offending field instead of failing blind."""
-    cases = [({"wire_version": 2}, "wire 2, driver needs 3"),
+    cases = [({"wire_version": 2}, "wire 2, driver needs 4"),
+             ({"wire_version": 5}, "wire 5, driver needs 4"),
+             ({"wire_version": 0}, "wire 0, driver needs 4"),
              ({"api_version": 0x404}, "API 0404, driver needs 0500"),
              ({"fragment_bytes": 32}, "fragment 32, driver needs 64 to 4608"),
              ({"rpc_bytes": 2048}, "RPC 2048, driver needs 4608"),
@@ -389,26 +413,389 @@ def test_contract_mismatch(native_path, legacy_path, peer):
     print(f"PASS {len(cases)} protocol-mismatch reports reach both APIs")
 
 
+def test_only_wire_revision_four_is_spoken(native_path, legacy_path, peer):
+    """The driver speaks revision 4 only, and refuses 3 with an update message."""
+    with tempfile.TemporaryDirectory(prefix="opendiag-revisions-") as temporary:
+        directory = Path(temporary)
+        native_path, _ = install_libraries(native_path, legacy_path, directory)
+        api = ctypes.CDLL(str(native_path))
+        for wire, extra in ((3, False), (4, False), (4, True)):  # 3 is refused below
+            class Revision(peer.Peer):
+                def __init__(self, wire=wire, extra=extra):
+                    super().__init__()
+                    self.wire_version = wire
+                    self.extra_fields = extra
+
+            with Server(Revision) as server:
+                configure(directory, server.port)
+                device, channel = ctypes.c_uint32(), ctypes.c_uint32()
+                if wire == 3:
+                    assert api.PassThruOpen(b"J2534-1:OpenDIAG", ctypes.byref(device)) != 0
+                    text = ctypes.create_string_buffer(80)
+                    api.PassThruGetLastError(text)
+                    assert "driver needs 4; update one of them" in text.value.decode(), text.value
+                    continue
+                assert api.PassThruOpen(b"J2534-1:OpenDIAG", ctypes.byref(device)) == 0, wire
+                pins = (ctypes.c_uint32 * 2)(6, 14)
+                assert api.PassThruConnect(device, 5, 0, 500000, Resource(1, 2, pins),
+                                           ctypes.byref(channel)) == 0, wire
+                # The peer echoes a queued message; with extra fields it also reports the ring
+                # granted on Connect, which the driver does not need.
+                data = (ctypes.c_ubyte * 5)(0, 0, 7, 0xe0, 0x3e)
+                sent = Message(ProtocolID=5, DataLength=5, ExtraDataIndex=5, DataBufferSize=5)
+                sent.DataBuffer = ctypes.cast(data, ctypes.POINTER(ctypes.c_ubyte))
+                queued = ctypes.c_uint32(1)
+                assert api.PassThruQueueMsgs(channel, ctypes.byref(sent), ctypes.byref(queued)) == 0
+                storage = (ctypes.c_ubyte * 64)()
+                received = Message(DataBufferSize=64)
+                received.DataBuffer = ctypes.cast(storage, ctypes.POINTER(ctypes.c_ubyte))
+                count = ctypes.c_uint32(1)
+                assert api.PassThruReadMsgs(channel, ctypes.byref(received),
+                                            ctypes.byref(count), 0) == 0, (wire, extra)
+                assert count.value == 1, (wire, extra, count.value)
+                assert received.DataLength == 5, (wire, extra, received.DataLength)
+                assert bytes(storage[:5]) == bytes(data), (wire, extra)
+                assert api.PassThruClose(device) == 0
+    print("PASS revision 4 is spoken, revision 3 is refused, and the extra reply fields are ignored")
+
+
+ERR_BUFFER_EMPTY, ERR_BUFFER_OVERFLOW, ERR_BUFFER_TOO_SMALL, ERR_TIMEOUT = 0x10, 0x12, 0x23, 0x09
+BUFFER_OVERFLOW = 0x40
+CLEAR_RX_QUEUE = 8
+SET_CONFIG, DATA_RATE = 2, 1
+
+
+class Setting(Packed):
+    _fields_ = [("Parameter", ctypes.c_uint32), ("Value", ctypes.c_uint32)]
+
+
+class Settings(Packed):
+    _fields_ = [("NumOfParams", ctypes.c_uint32), ("ConfigPtr", ctypes.POINTER(Setting))]
+
+
+def test_fetch_ahead(native_path, legacy_path, peer):
+    """The driver asks for a whole batch, serves reads from its queue, and applies J2534-1 rules to it."""
+    def frames(count, marked=()):
+        return [peer.pb.Message(protocol=5, rx_status=BUFFER_OVERFLOW if number in marked else 0,
+                                timestamp_us=1000 + number, data=bytes([0, 0, 7, 0xe8, number]),
+                                extra_data_index=5) for number in range(count)]
+
+    class Batching(peer.Peer):
+        preload = 0
+        marked = ()
+        lose_after = False
+        offered = 32
+        # What the device does when asked with nothing left: 0 answers empty, an error status
+        # answers with it, and "drop" closes the connection.
+        then = 0
+        # A frame the device receives when it is asked to select, and the commands it saw.
+        late = False
+        log = None
+        # A CAN channel's DATA_RATE empties the device's ring, as the firmware does on a retime.
+        # rate_fault refuses DATA_RATE outright with that status.
+        retimes = False
+        rate_fault = 0
+
+        def __init__(self):
+            super().__init__()
+            self.batch_max = self.offered
+            self.lost = self.lose_after
+            self.cleared = 0
+
+        def respond(self, request):
+            name = request.WhichOneof("command")
+            if self.log is not None:
+                self.log.append(name)
+            if name == "select" and self.late:
+                self.queue.extend(frames(1))
+            if name == "open":
+                response = super().respond(request)
+                self.queue.extend(frames(self.preload, self.marked))
+                return response
+            if name == "read" and not self.queue and self.then:
+                self.requests += 1
+                self.read_asks.append(request.read.max_messages)
+                if self.then == "drop":
+                    self.fault = 0xff03
+                response = peer.pb.Response()
+                response.status = 0 if self.then == "drop" else self.then
+                return response
+            if name == "read" and not self.queue and self.lost:
+                # A loss with nothing stored after it: the device says so once, then empty.
+                self.lost = False
+                self.requests += 1
+                self.read_asks.append(request.read.max_messages)
+                response = peer.pb.Response()
+                response.status = ERR_BUFFER_OVERFLOW
+                return response
+            if name == "ioctl" and request.ioctl.id == CLEAR_RX_QUEUE:
+                self.queue.clear()
+                self.requests += 1
+                self.cleared += 1
+                return peer.pb.Response()
+            if name == "ioctl" and request.ioctl.id == SET_CONFIG and any(
+                    value.parameter == DATA_RATE for value in request.ioctl.config):
+                if self.rate_fault:
+                    self.requests += 1
+                    response = peer.pb.Response()
+                    response.status = self.rate_fault
+                    return response
+                # The reply lists the items the device applied, which is what the driver checks.
+                response = super().respond(request)
+                if self.retimes and any(value.parameter == DATA_RATE for value in response.config):
+                    self.queue.clear()
+                return response
+            return super().respond(request)
+
+    def scenario(preload, marked=(), lose_after=False, then=0):
+        class Configured(Batching):
+            pass
+        Configured.preload, Configured.marked, Configured.lose_after = preload, marked, lose_after
+        Configured.then = then
+        return Configured
+
+    class Reader:
+        def __init__(self, api, channel):
+            self.api, self.channel = api, channel
+
+        def read(self, count=1, size=64, timeout=0):
+            storage = [(ctypes.c_ubyte * size)() for _ in range(count)]
+            messages = (Message * count)()
+            for message, buffer in zip(messages, storage):
+                message.DataBuffer = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte))
+                message.DataBufferSize = size
+            got = ctypes.c_uint32(count)
+            status = self.api.PassThruReadMsgs(self.channel, messages, ctypes.byref(got), timeout)
+            return status, [(messages[i].Timestamp - 1000, messages[i].RxStatus,
+                             messages[i].ExtraDataIndex) for i in range(got.value)], messages
+
+        def select(self, timeout=0, threshold=1):
+            ids = (ctypes.c_uint32 * 1)(self.channel)
+            channels = ChannelSet(1, threshold, ids)
+            status = self.api.PassThruSelect(ctypes.byref(channels), 1, timeout)
+            return status, channels.ChannelCount
+
+    def opened(directory, server, native_path, protocol=5, rate=500000, pin_numbers=(6, 14)):
+        api = ctypes.CDLL(str(native_path))
+        configure(directory, server.port)
+        device, channel = ctypes.c_uint32(), ctypes.c_uint32()
+        assert api.PassThruOpen(b"J2534-1:OpenDIAG", ctypes.byref(device)) == 0
+        pins = (ctypes.c_uint32 * len(pin_numbers))(*pin_numbers)
+        assert api.PassThruConnect(device, protocol, 0, rate, Resource(1, len(pins), pins),
+                                   ctypes.byref(channel)) == 0
+        return api, device, Reader(api, channel.value)
+
+    with tempfile.TemporaryDirectory(prefix="opendiag-fetch-") as temporary:
+        directory = Path(temporary)
+        native_path, _ = install_libraries(native_path, legacy_path, directory)
+
+        # One message at a time costs one device Read per batch, not per frame.
+        peer_type = scenario(70)
+        with Server(peer_type) as server:
+            api, device, reader = opened(directory, server, native_path)
+            for number in range(70):
+                status, got, _ = reader.read()
+                assert (status, got) == (0, [(number, 0, 5)]), (number, status, got)
+            status, got, _ = reader.read()
+            assert status == ERR_BUFFER_EMPTY and got == [], (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # A count above what is queued takes the queue, then the next batch, in order.
+        with Server(scenario(40)) as server:
+            api, device, reader = opened(directory, server, native_path)
+            status, got, _ = reader.read(count=40)
+            assert status == 0 and [g[0] for g in got] == list(range(40)), (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # With a timeout, fewer than asked is ERR_TIMEOUT but the frames are returned.
+        with Server(scenario(3)) as server:
+            api, device, reader = opened(directory, server, native_path)
+            status, got, _ = reader.read(count=5, timeout=50)
+            assert status == ERR_TIMEOUT and [g[0] for g in got] == [0, 1, 2], (status, got)
+            status, got, _ = reader.read(count=5)
+            assert status == ERR_BUFFER_EMPTY and got == [], (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # A frame marked BUFFER_OVERFLOW ends the call; the frames after it stay for the next.
+        with Server(scenario(6, marked=(2,))) as server:
+            api, device, reader = opened(directory, server, native_path)
+            status, got, _ = reader.read(count=10)
+            assert status == ERR_BUFFER_OVERFLOW and [g[0] for g in got] == [0, 1, 2], (status, got)
+            assert got[2][1] & BUFFER_OVERFLOW
+            status, got, _ = reader.read(count=10)
+            assert status == 0 and [g[0] for g in got] == [3, 4, 5], (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # A loss with nothing stored after it is a bare error: what was collected still returns.
+        with Server(scenario(4, lose_after=True)) as server:
+            api, device, reader = opened(directory, server, native_path)
+            status, got, _ = reader.read(count=10)
+            assert status == ERR_BUFFER_OVERFLOW and [g[0] for g in got] == [0, 1, 2, 3], (status, got)
+            status, got, _ = reader.read(count=10)
+            assert status == ERR_BUFFER_EMPTY and got == [], (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # Any other device error after frames were taken returns those frames with the error.
+        with Server(scenario(3, then=0x07)) as server:
+            api, device, reader = opened(directory, server, native_path)
+            status, got, _ = reader.read(count=10)
+            assert status == 0x07 and [g[0] for g in got] == [0, 1, 2], (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # A lost link returns no frames: the session is gone, and the queue with it.
+        with Server(scenario(3, then="drop")) as server:
+            api, device, reader = opened(directory, server, native_path)
+            status, got, _ = reader.read(count=10)
+            assert status != 0 and got == [], (status, got)
+            status, got, _ = reader.read(count=10)
+            assert status != 0 and got == [], (status, got)
+            api.PassThruClose(device)  # releases the device lease; the link is already gone
+
+        # A buffer too small for a frame returns that frame cut short, with the frames before it;
+        # the frames after it are not lost.
+        with Server(scenario(6)) as server:
+            api, device, reader = opened(directory, server, native_path)
+            status, got, messages = reader.read(count=1)
+            assert status == 0
+            storage = [(ctypes.c_ubyte * (2 if i == 2 else 64))() for i in range(4)]
+            batch = (Message * 4)()
+            for i, message in enumerate(batch):
+                message.DataBuffer = ctypes.cast(storage[i], ctypes.POINTER(ctypes.c_ubyte))
+                message.DataBufferSize = 2 if i == 2 else 64
+            got = ctypes.c_uint32(4)
+            status = api.PassThruReadMsgs(reader.channel, batch, ctypes.byref(got), 0)
+            assert status == ERR_BUFFER_TOO_SMALL and got.value == 3, (status, got.value)
+            assert [batch[i].Timestamp - 1000 for i in range(3)] == [1, 2, 3]
+            status, got, _ = reader.read(count=5)
+            assert status == 0 and [g[0] for g in got] == [4, 5], (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # Select counts what is already fetched, without asking the device to wait.
+        with Server(scenario(3)) as server:
+            api, device, reader = opened(directory, server, native_path)
+            assert reader.read()[0] == 0  # fetches all three; two stay queued
+            assert reader.select() == (0, 1)
+            assert reader.read()[0] == 0 and reader.read()[0] == 0
+            assert reader.select() == (ERR_BUFFER_EMPTY, 0)
+            assert api.PassThruClose(device) == 0
+
+        # Select with channels: the queued one counts without being asked about, only the other is
+        # asked (with the threshold lowered, and no wait once the threshold is met), and the answers
+        # come back in the caller's order.
+        for threshold, timeout, late, expect in (
+                (1, 50, False, (0, 1, 1)),            # met by the queued channel: asked once, without waiting
+                (2, 50, False, (ERR_TIMEOUT, 1, 1)),  # the other never becomes readable: one wait
+                (2, 50, True, (0, 2, 1))):            # it does, and both are returned
+            log = []
+            configured = scenario(3)
+            configured.late, configured.log = late, log
+            with Server(configured) as server:
+                api, device, reader = opened(directory, server, native_path)
+                assert reader.read()[0] == 0  # fetches all three; two stay queued
+                other = ctypes.c_uint32()
+                pins = (ctypes.c_uint32 * 1)(7)
+                assert api.PassThruConnect(device, 3, 0x1000, 10400, Resource(1, 1, pins),
+                                           ctypes.byref(other)) == 0
+                log.clear()
+                ids = (ctypes.c_uint32 * 2)(reader.channel, other.value)
+                channels = ChannelSet(2, threshold, ids)
+                started = time.monotonic()
+                status = api.PassThruSelect(ctypes.byref(channels), 1, timeout)
+                waited = (time.monotonic() - started) * 1000
+                assert (waited < timeout * 0.8) == (threshold == 1 or late), (threshold, late, waited)
+                got = (status, channels.ChannelCount, log.count("select"))
+                assert got == expect, (threshold, late, got)
+                assert ids[0] == reader.channel and (expect[1] < 2 or ids[1] == other.value)
+                assert api.PassThruClose(device) == 0
+
+        # Clearing the receive queue clears what was fetched ahead as well as the device's.
+        with Server(scenario(10)) as server:
+            api, device, reader = opened(directory, server, native_path)
+            assert reader.read()[0] == 0
+            assert api.PassThruIoctl(reader.channel, CLEAR_RX_QUEUE, None, None) == 0
+            status, got, _ = reader.read()
+            assert status == ERR_BUFFER_EMPTY and got == [], (status, got)
+            assert reader.select() == (ERR_BUFFER_EMPTY, 0)
+            assert api.PassThruClose(device) == 0
+
+        # Frames fetched for a closed device are not served to the next one.
+        with Server(scenario(5)) as server:
+            api, device, reader = opened(directory, server, native_path)
+            assert reader.read()[0] == 0
+            assert api.PassThruDisconnect(reader.channel) == 0
+            assert api.PassThruClose(device) == 0
+            api, device, reader = opened(directory, server, native_path)
+            status, got, _ = reader.read(count=10)
+            assert status == 0 and [g[0] for g in got] == [0, 1, 2, 3, 4], (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # A data rate change on a CAN channel retimes the device, which empties its ring. The frames
+        # fetched ahead were received at the old rate, so they go too.
+        def rate_change(api, channel, *settings):
+            entries = (Setting * len(settings))(*settings)
+            request = Settings(len(settings), ctypes.pointer(entries[0]))
+            return api.PassThruIoctl(channel, SET_CONFIG, ctypes.byref(request), None)
+
+        def retiming(**attributes):
+            configured = scenario(10)
+            configured.offered, configured.retimes = 4, True
+            for name, value in attributes.items():
+                setattr(configured, name, value)
+            return configured
+
+        with Server(retiming()) as server:
+            api, device, reader = opened(directory, server, native_path)
+            assert reader.read()[0] == 0  # fetches four, one served; three stay queued
+            assert rate_change(api, reader.channel, Setting(DATA_RATE, 250000)) == 0
+            status, got, _ = reader.read(count=10)
+            assert status == ERR_BUFFER_EMPTY and got == [], (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # A refused change keeps what was fetched: those frames were received at the rate in force.
+        with Server(retiming(rate_fault=0x07)) as server:
+            api, device, reader = opened(directory, server, native_path)
+            assert reader.read()[0] == 0
+            assert rate_change(api, reader.channel, Setting(DATA_RATE, 250000)) == 0x07
+            status, got, _ = reader.read(count=3)
+            assert status == 0 and [g[0] for g in got] == [1, 2, 3], (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # The device applies DATA_RATE, then refuses a later item in the same batch. The rate has
+        # changed all the same, so the frames fetched ahead go too.
+        with Server(retiming()) as server:
+            api, device, reader = opened(directory, server, native_path)
+            assert reader.read()[0] == 0
+            status = rate_change(api, reader.channel, Setting(DATA_RATE, 250000), Setting(0xffff, 0))
+            assert status == 0x1e, status
+            status, got, _ = reader.read(count=10)
+            assert status == ERR_BUFFER_EMPTY and got == [], (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # A K-line channel's data rate change does not empty the device's ring, so nothing is dropped.
+        kline = scenario(10)
+        kline.offered = 4
+        with Server(kline) as server:
+            api, device, reader = opened(directory, server, native_path, protocol=3, rate=10400,
+                                         pin_numbers=(7, 15))
+            assert reader.read()[0] == 0
+            assert rate_change(api, reader.channel, Setting(DATA_RATE, 19200)) == 0
+            status, got, _ = reader.read(count=3)
+            assert status == 0 and [g[0] for g in got] == [1, 2, 3], (status, got)
+            assert api.PassThruClose(device) == 0
+
+        # A device that offers no batching is asked for one message each time.
+        plain = scenario(3)
+        plain.offered = 0
+        with Server(plain) as server:
+            api, device, reader = opened(directory, server, native_path)
+            for number in range(3):
+                assert reader.read()[1] == [(number, 0, 5)]
+            assert api.PassThruClose(device) == 0
+    print("PASS reads are fetched ahead one batch at a time and follow the read, select and clear rules")
+
+
 def test_device_side_waits(native_path, legacy_path, peer):
     """A timed read or select is one request the device holds, never a polling loop."""
-    class Packed(ctypes.Structure):
-        _pack_ = 1
-        _layout_ = "ms"
-
-    class Message(Packed):
-        _fields_ = [(name, ctypes.c_uint32) for name in (
-            "ProtocolID", "MsgHandle", "RxStatus", "TxFlags", "Timestamp", "DataLength",
-            "ExtraDataIndex")] + [("DataBuffer", ctypes.POINTER(ctypes.c_ubyte)),
-                                  ("DataBufferSize", ctypes.c_uint32)]
-
-    class Resource(Packed):
-        _fields_ = [("Connector", ctypes.c_uint32), ("NumOfResources", ctypes.c_uint32),
-                    ("ResourceListPtr", ctypes.POINTER(ctypes.c_uint32))]
-
-    class ChannelSet(Packed):
-        _fields_ = [("ChannelCount", ctypes.c_uint32), ("ChannelThreshold", ctypes.c_uint32),
-                    ("ChannelList", ctypes.POINTER(ctypes.c_uint32))]
-
     waits = []
 
     class RecordingPeer(peer.Peer):
@@ -794,6 +1181,8 @@ def main():
     test_ownership(args.native, args.legacy, peer)
     test_config_override(args.native, args.legacy, peer)
     test_contract_mismatch(args.native, args.legacy, peer)
+    test_only_wire_revision_four_is_spoken(args.native, args.legacy, peer)
+    test_fetch_ahead(args.native, args.legacy, peer)
     test_device_side_waits(args.native, args.legacy, peer)
     test_fragment_size(args.native, args.legacy, peer)
     test_export_refusals(args.native, args.legacy, peer)

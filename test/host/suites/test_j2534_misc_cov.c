@@ -12,6 +12,7 @@
 #include "j2534.pb.h"
 #include "pb_decode.h"
 #include "pb_encode.h"
+#include "rx_config.h"
 #include "td_test.h"
 
 static opendiag_Request req;
@@ -386,7 +387,8 @@ TEST(receive_overflow_is_reported_after_preserving_queued_messages) {
     uint32_t ch = connect_can(0);
     filter(ch, 1, 0, 0);
     const uint8_t data[8] = {0};
-    for (unsigned i = 0; i < 220; i++) {
+    /* More frames than the CAN ring holds, 40 bytes each at the most. */
+    for (unsigned i = 0; i < J2534_RX_CAN_RING_BYTES / 40 + 20; i++) {
         fake_can_stage_stale(0x100, 8, data);
         j2534_core_poll();
     }
@@ -1906,7 +1908,7 @@ TEST(version_and_last_error_text_are_bound_to_the_device_and_last_failure) {
     req.command.version.id = dev;
     TEST_ASSERT_EQUAL_INT(0, call());
     TEST_ASSERT_EQUAL_STRING(
-        "OpenDIAG host-test; protobuf wire 3; J2534 05.00 subset", res.text);
+        "OpenDIAG host-test; protobuf wire 4; J2534 05.00 subset", res.text);
     command(opendiag_Request_close_tag);
     req.command.close.id = dev + 1;
     TEST_ASSERT_EQUAL_INT(J2534_DEVICE, call());
