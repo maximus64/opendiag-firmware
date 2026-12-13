@@ -137,7 +137,18 @@ typedef struct _opendiag_FastInit {
  up to that many already received frames in Response.batch (never fewer than
  one: the wait is for the first frame, not for the batch to fill). The device
  caps it at Capabilities.read_batch_max. A channel or message that cannot be
- batched is answered with the single-message reply, so a host handles both. */
+ batched is answered with the single-message reply, so a host handles both.
+ A frame whose rx_status carries the overflow mark ends the batch and is its
+ last entry: J2534-1 05.00 7.3.10 (p. 63) makes returning such a message an
+ error that returns at once, and the frames after it stay for the next Read.
+
+ What a host does to stay compliant:
+  - A blocking ReadMsgs waits for the requested count or the timeout (J2534-1
+    Table 38). One batch is not the answer: keep issuing Reads until the count
+    is reached or the time is up.
+  - ERR_BUFFER_TOO_SMALL (7.3.10) can apply to a frame in the middle of a
+    batch. The frames after it have already left the device, so the host holds
+    them and serves them on its next call. */
 typedef struct _opendiag_Read {
     uint32_t id;
     uint32_t timeout_ms;
@@ -210,6 +221,9 @@ typedef struct _opendiag_Capabilities {
     uint32_t periodic_per_channel;
     uint32_t fragment_bytes;
     uint32_t rpc_bytes;
+    /* The receive ring a physical CAN channel asks for first (wire revision 4;
+ earlier firmware gave every channel this size). Every other channel kind is
+ given rx_queue_min_bytes. The ring actually granted is Response.rx_queue_bytes. */
     uint32_t rx_queue_bytes;
     uint32_t tx_queue_messages;
     pb_size_t protocols_count;
@@ -220,9 +234,9 @@ typedef struct _opendiag_Capabilities {
     /* Most frames Read.max_messages may ask for; 0 or absent: batching is
  not offered. */
     uint32_t read_batch_max;
-    /* The smallest receive ring any channel is granted. rx_queue_bytes is the
- ring a CAN channel asks for first; the one granted is Response.rx_queue_bytes
- on Connect and LogicalConnect. */
+    /* The smallest receive ring any channel is granted, and the one every channel
+ kind but CAN gets. rx_queue_bytes is the ring a CAN channel asks for first;
+ the one granted is Response.rx_queue_bytes on Connect and LogicalConnect. */
     uint32_t rx_queue_min_bytes;
 } opendiag_Capabilities;
 
