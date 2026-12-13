@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /**
  * @file fake_can_bus.c
- * @brief Test double for main/can_bus.c.
+ * @brief Test double for main/bus/can/can_bus.c.
  */
 
 #include "fake_can_bus.h"

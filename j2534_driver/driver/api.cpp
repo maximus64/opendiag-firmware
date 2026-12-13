@@ -1181,9 +1181,9 @@ static J2534_LONG configureChannelIoctl(Channel &channel,
         // On a CAN channel, a DATA_RATE that changes the rate retimes the device, which empties
         // its ring, so the frames fetched ahead were received at the old rate and go too. The
         // device skips the retime when the rate is the one in force (retime_can() in
-        // main/j2534.c), keeping its frames, and so does this. The reply lists each item the
-        // device applied, with its value, so this also holds when the batch failed on a later
-        // item.
+        // main/frontend/j2534/j2534.c), keeping its frames, and so does this. The reply lists
+        // each item the device applied, with its value, so this also holds when the batch failed
+        // on a later item.
         if (id == SET_CONFIG && channel.protocol == CAN) {
             for (unsigned i = 0; i < response.config_count; ++i) {
                 if (response.config[i].parameter == DATA_RATE) {

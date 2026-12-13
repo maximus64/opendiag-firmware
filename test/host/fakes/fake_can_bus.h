@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /**
  * @file fake_can_bus.h
- * @brief Test double for main/can_bus.c.
+ * @brief Test double for main/bus/can/can_bus.c.
  *
  * Two ways to stage a received frame, because the ELM327 layer drains the
  * receive queue before every transmit:

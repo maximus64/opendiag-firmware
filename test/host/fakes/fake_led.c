@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /**
  * @file fake_led.c
- * @brief Test double for main/ws2812_led.c.
+ * @brief Test double for main/hw/ws2812_led.c.
  */
 
 #include "fake_led.h"

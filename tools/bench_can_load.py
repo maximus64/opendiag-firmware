@@ -224,7 +224,7 @@ class SenderSummary:
 # --------------------------------------------------------------------------- #
 
 class WireModel:
-    """On-wire bits of a generated frame, as main/can_load.c counts them.
+    """On-wire bits of a generated frame, as main/bus/can/can_load.c counts them.
 
     SOF to the end of the CRC with ISO 11898-1 stuffing (a stuff bit counts
     towards the next run), then CRC delimiter, ACK slot and delimiter, EOF and

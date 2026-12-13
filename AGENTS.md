@@ -83,31 +83,52 @@ must stay byte-identical when only 64-bit code changes (compare ZIP hashes with 
 
 ### Protocol / generated code
 
-`protocol/j2534.proto` (+ `j2534.options`) is the firmware↔driver RPC schema. `main/j2534.pb.{c,h}`
-and `protocol/j2534_pb2.py` are generated and committed — regenerate with `protocol/generate.sh`
-(expects nanopb's generator importable from `PYTHON`, default `.venv/bin/python`). The driver
-generates its own copy under its build dir. Generated `*.pb.*` files are excluded from clang-format.
+`protocol/j2534.proto` (+ `j2534.options`) is the firmware↔driver RPC schema.
+`main/frontend/j2534/j2534.pb.{c,h}` and `protocol/j2534_pb2.py` are generated and committed —
+regenerate with `protocol/generate.sh` (expects nanopb's generator importable from `PYTHON`, default
+`.venv/bin/python`). The driver generates its own copy under its build dir. Generated `*.pb.*` files
+are excluded from clang-format.
 
-Changing the wire format or RPC semantics means bumping `J2534_PROTOCOL_REVISION` in `main/j2534.h`;
-the driver accepts only the revisions it lists (`ACCEPTED_WIRE` in `j2534_driver/driver/api.cpp`, today
+Changing the wire format or RPC semantics means bumping `J2534_PROTOCOL_REVISION` in
+`main/frontend/j2534/j2534.h`; the driver accepts only the revisions it lists (`ACCEPTED_WIRE` in `j2534_driver/driver/api.cpp`, today
 4 only), so widening it is a deliberate change to that set. While the project is early the driver does
 not keep compatibility with older firmware: a mismatch asks the user to update. The J2534 interface is
 documented in `docs/j2534.md`.
 
 ## Firmware architecture
 
+`main/` is one ESP-IDF component split into a directory per module:
+
+```
+main/                main.c (app_main, link_* from link.h), common.h, Kconfig.projbuild
+├── transport/       usb_cdc, ble_uart, comm_iface
+├── vif/             vif (link task + bus/pin arbitration), vif_ctrl
+├── frontend/        isotp, can_xfer.h (shared by the front-ends)
+│   └── elm327/  slcan/  j2534/
+├── bus/             bus, bus_tx, bus_tx_worker
+│   └── can/  kline/  j1850/
+├── hw/              board, button, ws2812_led
+├── shell/           shell
+└── util/            utility, timer
+```
+
+Includes are flat (`#include "can_bus.h"`): `main/firmware.cmake` lists every directory, and both
+`main/CMakeLists.txt` and `test/host/CMakeLists.txt` put that list on the include path. A new
+directory goes in that list, a new `.c` in `main/CMakeLists.txt`'s `SRCS`, and **a header's basename
+must be unique across `main/`**.
+
 Layering, top to bottom (`app_main` in `main/main.c` wires it up):
 
-1. **Transports** — `usb_cdc.c` (two TinyUSB CDC ACM interfaces) and `ble_uart.c` (NimBLE UART
-   characteristics + a control characteristic). CDC 1 is the stdio console/`shell.c`, not a
-   comm port.
+1. **Transports** (`transport/`) — `usb_cdc.c` (two TinyUSB CDC ACM interfaces) and `ble_uart.c`
+   (NimBLE UART characteristics + a control characteristic). CDC 1 is the stdio console/`shell.c`,
+   not a comm port.
 2. **`comm_iface`** — registers CDC0 and BLE as ports with non-blocking RX ring buffers
    (`comm_port_ops_t`). Overflow drops whole chunks rather than blocking.
-3. **The link (`vif.c`, `link.h`)** — there is exactly *one* data link, bound to whichever transport
+3. **The link (`vif/vif.c`, `link.h`)** — there is exactly *one* data link, bound to whichever transport
    connected first (`link usb|ble|drop` in the shell overrides). On client disconnect the link
    reverts to its default grammar and releases every claim, so the next client never inherits
    state. It runs on its own task, the only thread allowed inside the link's drivers.
-4. **Front-ends (`vif_frontend_t`)** — the grammar spoken on the link: `elm327` (`elm327_at.c`,
+4. **Front-ends (`vif_frontend_t`, `frontend/`)** — the grammar spoken on the link: `elm327` (`elm327_at.c`,
    the default), `slcan` (`slcan.c`), `j2534` (`j2534.c` + `j2534_scheduler.c` + `j2534_rx.c`, the per-channel receive ring, +
    `j2534_wire.c` framing with magic `J253` and CRC; see `docs/j2534.md`). Each registers itself; `vif_link_set_frontend()` swaps them
    in the link task and releases all claims. ELM327 enters the others via `AT VIFPASSTHRU` /
@@ -119,7 +140,7 @@ Layering, top to bottom (`app_main` in `main/main.c` wires it up):
    J1850 PWM/VPW sharing one transceiver). Pin claims cover the high-/low-side drivers and the boost
    converter (`VIF_PIN_VOLTAGE`/`VIF_PIN_GROUND`). `vif.c` owns `board.c` exclusively after
    `vif_init()`.
-6. **Bus drivers (`bus_ops_t` in `bus.h`)** — `can_bus.c` (TWAI), `kline.c`, `j1850_pwm.c`,
+6. **Bus drivers (`bus_ops_t` in `bus.h`, `bus/`)** — `can_bus.c` (TWAI), `kline.c`, `j1850_pwm.c`,
    `j1850_vpw.c`. All exchange `bus_msg_t` (CAN id rides in the message; byte buses leave it 0).
    Pure encode/decode logic is split into `*_codec.c` files so it's host-testable; `bus_tx.c` /
    `bus_tx_worker.c` provide cancellable, sequenced transmit admission; `bus_notify()` wakes the

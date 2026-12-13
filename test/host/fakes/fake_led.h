@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /**
  * @file fake_led.h
- * @brief Test double for main/ws2812_led.c.
+ * @brief Test double for main/hw/ws2812_led.c.
  *
  * Only the state matters here: vif drives the LED to warn that a connector pin
  * is energised, and that is the behaviour under test, not the SPI timing of a

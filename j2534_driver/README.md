@@ -121,8 +121,8 @@ Use a full path and set it for both the configuration utility and diagnostic app
 The Windows utility saves the override or system file, starting with defaults for a new file.
 
 The config file must exist, and the DLLs must match the firmware. The driver accepts wire
-revision 4 (`J2534_PROTOCOL_REVISION` in `main/j2534.h`, reported as `Capabilities.wire_version`)
-and nothing else; firmware that reports 1 to 3 must be updated. A DLL built for another revision
+revision 4 (`J2534_PROTOCOL_REVISION` in `main/frontend/j2534/j2534.h`, reported as
+`Capabilities.wire_version`) and nothing else; firmware that reports 1 to 3 must be updated. A DLL built for another revision
 cannot talk to current firmware, so install DLLs built from the same tree. The protocol is described in `docs/j2534.md`.
 
 Logging is off by default. Enable it in the Windows utility or set `Enabled=1` under `[logging]`.

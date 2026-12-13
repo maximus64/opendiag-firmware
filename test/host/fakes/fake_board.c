@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /**
  * @file fake_board.c
- * @brief Test double for main/board.c.
+ * @brief Test double for main/hw/board.c.
  */
 
 #include "fake_board.h"
