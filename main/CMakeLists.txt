@@ -1,36 +1,38 @@
+include(${CMAKE_CURRENT_LIST_DIR}/firmware.cmake)
+
 idf_component_register(SRCS main.c
-                            utility.c
-                            elm327_at.c
-                            timer.c
-                            ws2812_led.c
-                            shell.c
-                            board.c
-                            button.c
-                            slcan.c
-                            j2534.c
-                            j2534_rx.c
-                            j2534_scheduler.c
-                            j2534_wire.c
-                            j2534.pb.c
-                            usb_cdc.c
-                            ble_uart.c
-                            can_bus.c
-                            can_load.c
-                            isotp.c
-                            kline.c
-                            kline_codec.c
-                            bus_tx.c
-                            bus_tx_worker.c
-                            bus.c
-                            j1850_pwm.c
-                            j1850_pwm_codec.c
-                            j1850_vpw.c
-                            j1850_vpw_codec.c
-                            j1850_common.c
-                            j1850_lifecycle.c
-                            comm_iface.c
-                            vif.c
-                            vif_ctrl.c
+                            transport/usb_cdc.c
+                            transport/ble_uart.c
+                            transport/comm_iface.c
+                            vif/vif.c
+                            vif/vif_ctrl.c
+                            frontend/isotp.c
+                            frontend/elm327/elm327_at.c
+                            frontend/slcan/slcan.c
+                            frontend/j2534/j2534.c
+                            frontend/j2534/j2534_rx.c
+                            frontend/j2534/j2534_scheduler.c
+                            frontend/j2534/j2534_wire.c
+                            frontend/j2534/j2534.pb.c
+                            bus/bus.c
+                            bus/bus_tx.c
+                            bus/bus_tx_worker.c
+                            bus/can/can_bus.c
+                            bus/can/can_load.c
+                            bus/kline/kline.c
+                            bus/kline/kline_codec.c
+                            bus/j1850/j1850_common.c
+                            bus/j1850/j1850_lifecycle.c
+                            bus/j1850/j1850_pwm.c
+                            bus/j1850/j1850_pwm_codec.c
+                            bus/j1850/j1850_vpw.c
+                            bus/j1850/j1850_vpw_codec.c
+                            hw/board.c
+                            hw/button.c
+                            hw/ws2812_led.c
+                            shell/shell.c
+                            util/utility.c
+                            util/timer.c
                        PRIV_REQUIRES
                             nanopb
                             esp_hal_usb
@@ -48,7 +50,8 @@ idf_component_register(SRCS main.c
                             esp_driver_gptimer
                             esp_driver_twai
                        REQUIRES driver freertos
-                       INCLUDE_DIRS "")
+                       INCLUDE_DIRS ""
+                       PRIV_INCLUDE_DIRS ${OPENDIAG_FW_DIRS})
 
 # Board pin map. Each board has a directory under boards/ holding its own
 # pinout.h. Select one with idf.py -DOPENDIAG_BOARD=<name>. The default is the

@@ -20,6 +20,10 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 enable_testing()
 
 set(FW_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../main)
+# The firmware's own directory list, so a header moved in main/ is found here
+# exactly as the ESP-IDF build finds it.
+include(${FW_DIR}/firmware.cmake)
+list(TRANSFORM OPENDIAG_FW_DIRS PREPEND "${FW_DIR}/" OUTPUT_VARIABLE FW_INCLUDE_DIRS)
 
 # Board pin map, the same selection as the firmware build:
 # -DOPENDIAG_BOARD=<name>. The default is the OpenDIAG hardware v1 board.
@@ -55,7 +59,7 @@ include_directories(BEFORE
     ${CMAKE_CURRENT_SOURCE_DIR}/framework
     ${CMAKE_CURRENT_SOURCE_DIR}/fakes
     ${BOARD_DIR}
-    ${FW_DIR}
+    ${FW_INCLUDE_DIRS}
 )
 
 # ------------------------------------------------------------------ #
@@ -67,7 +71,7 @@ add_library(td_framework STATIC
     stubs/idf_stub.c
 )
 
-add_library(bus_tx_control STATIC ${FW_DIR}/bus_tx.c)
+add_library(bus_tx_control STATIC ${FW_DIR}/bus/bus_tx.c)
 # Bus events notify a task through the RTOS stubs.
 target_link_libraries(bus_tx_control PUBLIC td_framework)
 
@@ -97,13 +101,13 @@ set_target_properties(td_framework td_fakes bus_tx_control
 # ------------------------------------------------------------------ #
 
 set(ELM327_FW
-    ${FW_DIR}/isotp.c
-    ${FW_DIR}/comm_iface.c
-    ${FW_DIR}/kline_codec.c
-    ${FW_DIR}/bus.c
-    ${FW_DIR}/timer.c
-    ${FW_DIR}/utility.c
-    ${FW_DIR}/vif.c
+    ${FW_DIR}/frontend/isotp.c
+    ${FW_DIR}/transport/comm_iface.c
+    ${FW_DIR}/bus/kline/kline_codec.c
+    ${FW_DIR}/bus/bus.c
+    ${FW_DIR}/util/timer.c
+    ${FW_DIR}/util/utility.c
+    ${FW_DIR}/vif/vif.c
 )
 
 set(SUITES
@@ -147,10 +151,10 @@ set(SUITES
 
 set(test_elm327_at_FW      ${ELM327_FW})
 set(test_bus_tx_worker_FW driver_stubs/driver_rtos.c)
-set(test_j2534_rx_FW         ${FW_DIR}/j2534_rx.c)
-set(test_j2534_scheduler_FW ${FW_DIR}/j2534_scheduler.c)
-set(test_isotp_FW          ${FW_DIR}/isotp.c)
-set(test_bus_params_FW    ${FW_DIR}/bus.c)
+set(test_j2534_rx_FW         ${FW_DIR}/frontend/j2534/j2534_rx.c)
+set(test_j2534_scheduler_FW ${FW_DIR}/frontend/j2534/j2534_scheduler.c)
+set(test_isotp_FW          ${FW_DIR}/frontend/isotp.c)
+set(test_bus_params_FW    ${FW_DIR}/bus/bus.c)
 set(test_elm327_can_FW     ${ELM327_FW})
 set(test_elm327_bytebus_FW ${ELM327_FW})
 set(test_elm327_search_FW  ${ELM327_FW})
@@ -158,50 +162,54 @@ set(test_comm_iface_FW     "")
 set(test_button_FW         "")
 set(test_ble_pair_policy_FW "")
 set(test_vif_FW
-    ${FW_DIR}/comm_iface.c
-    ${FW_DIR}/kline_codec.c
-    ${FW_DIR}/bus.c
-    ${FW_DIR}/vif.c
+    ${FW_DIR}/transport/comm_iface.c
+    ${FW_DIR}/bus/kline/kline_codec.c
+    ${FW_DIR}/bus/bus.c
+    ${FW_DIR}/vif/vif.c
 )
 set(test_vif_ctrl_FW
-    ${FW_DIR}/comm_iface.c
-    ${FW_DIR}/kline_codec.c
-    ${FW_DIR}/bus.c
-    ${FW_DIR}/vif.c
-    ${FW_DIR}/vif_ctrl.c
+    ${FW_DIR}/transport/comm_iface.c
+    ${FW_DIR}/bus/kline/kline_codec.c
+    ${FW_DIR}/bus/bus.c
+    ${FW_DIR}/vif/vif.c
+    ${FW_DIR}/vif/vif_ctrl.c
 )
 set(test_vif_link_FW
-    ${FW_DIR}/comm_iface.c
-    ${FW_DIR}/kline_codec.c
-    ${FW_DIR}/bus.c
+    ${FW_DIR}/transport/comm_iface.c
+    ${FW_DIR}/bus/kline/kline_codec.c
+    ${FW_DIR}/bus/bus.c
 )
-set(test_can_driver_FW ${FW_DIR}/can_bus.c driver_stubs/driver_rtos.c)
-set(test_kline_driver_FW ${FW_DIR}/kline_codec.c ${FW_DIR}/bus.c
-    ${FW_DIR}/utility.c driver_stubs/driver_rtos.c)
-set(test_j1850_lifecycle_FW ${FW_DIR}/j1850_lifecycle.c)
-set(test_j1850_pwm_codec_FW ${FW_DIR}/j1850_pwm_codec.c
-    ${FW_DIR}/j1850_common.c)
-set(test_j1850_vpw_codec_FW ${FW_DIR}/j1850_vpw_codec.c
-    ${FW_DIR}/j1850_common.c)
-set(test_kline_codec_FW     ${FW_DIR}/kline_codec.c
-    ${FW_DIR}/bus.c)
-set(test_can_load_FW       ${FW_DIR}/can_load.c)
+set(test_can_driver_FW ${FW_DIR}/bus/can/can_bus.c driver_stubs/driver_rtos.c)
+set(test_kline_driver_FW ${FW_DIR}/bus/kline/kline_codec.c ${FW_DIR}/bus/bus.c
+    ${FW_DIR}/util/utility.c driver_stubs/driver_rtos.c)
+set(test_j1850_lifecycle_FW ${FW_DIR}/bus/j1850/j1850_lifecycle.c)
+set(test_j1850_pwm_codec_FW ${FW_DIR}/bus/j1850/j1850_pwm_codec.c
+    ${FW_DIR}/bus/j1850/j1850_common.c)
+set(test_j1850_vpw_codec_FW ${FW_DIR}/bus/j1850/j1850_vpw_codec.c
+    ${FW_DIR}/bus/j1850/j1850_common.c)
+set(test_kline_codec_FW     ${FW_DIR}/bus/kline/kline_codec.c
+    ${FW_DIR}/bus/bus.c)
+set(test_can_load_FW       ${FW_DIR}/bus/can/can_load.c)
 set(test_slcan_FW
-    ${FW_DIR}/comm_iface.c
-    ${FW_DIR}/kline_codec.c
-    ${FW_DIR}/bus.c
-    ${FW_DIR}/slcan.c
-    ${FW_DIR}/utility.c
-    ${FW_DIR}/vif.c
+    ${FW_DIR}/transport/comm_iface.c
+    ${FW_DIR}/bus/kline/kline_codec.c
+    ${FW_DIR}/bus/bus.c
+    ${FW_DIR}/frontend/slcan/slcan.c
+    ${FW_DIR}/util/utility.c
+    ${FW_DIR}/vif/vif.c
 )
 set(NANOPB_DIR ${FW_DIR}/../components/nanopb/upstream)
 if(NOT EXISTS "${NANOPB_DIR}/pb.h")
     message(FATAL_ERROR "Nanopb submodule missing. Run: git submodule update --init --recursive")
 endif()
 include_directories(${NANOPB_DIR})
-set(test_j2534_FW ${test_slcan_FW} ${FW_DIR}/j2534.c ${FW_DIR}/j2534_rx.c
-    ${FW_DIR}/j2534_scheduler.c
-    ${FW_DIR}/j2534_wire.c ${FW_DIR}/j2534.pb.c ${FW_DIR}/isotp.c
+set(test_j2534_FW ${test_slcan_FW}
+    ${FW_DIR}/frontend/j2534/j2534.c
+    ${FW_DIR}/frontend/j2534/j2534_rx.c
+    ${FW_DIR}/frontend/j2534/j2534_scheduler.c
+    ${FW_DIR}/frontend/j2534/j2534_wire.c
+    ${FW_DIR}/frontend/j2534/j2534.pb.c
+    ${FW_DIR}/frontend/isotp.c
     ${NANOPB_DIR}/pb_common.c ${NANOPB_DIR}/pb_encode.c ${NANOPB_DIR}/pb_decode.c)
 
 # Coverage suites (test_*_cov): same source lists as the stock suite each one

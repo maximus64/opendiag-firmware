@@ -25,7 +25,7 @@ cd "$BUILD_DIR"
 SUITES="$SUITE_LIST"
 
 # Named one by one rather than as a directory: llvm-cov only filters on files.
-SOURCES="$FW_DIR/elm327_at.c $FW_DIR/vif.c $FW_DIR/slcan.c $FW_DIR/comm_iface.c $FW_DIR/timer.c $FW_DIR/utility.c $FW_DIR/j1850_pwm_codec.c $FW_DIR/j1850_vpw_codec.c $FW_DIR/j1850_common.c"
+SOURCES="$FW_DIR/frontend/elm327/elm327_at.c $FW_DIR/vif/vif.c $FW_DIR/frontend/slcan/slcan.c $FW_DIR/transport/comm_iface.c $FW_DIR/util/timer.c $FW_DIR/util/utility.c $FW_DIR/bus/j1850/j1850_pwm_codec.c $FW_DIR/bus/j1850/j1850_vpw_codec.c $FW_DIR/bus/j1850/j1850_common.c"
 
 for suite in $SUITES; do
     if [ ! -x "./$suite" ]; then
@@ -77,7 +77,7 @@ Clang|AppleClang)
 
     echo
     echo "Annotated source:"
-    echo "  $COV show $first $OBJECTS -instr-profile=$BUILD_DIR/coverage.profdata $FW_DIR/elm327_at.c | less -R"
+    echo "  $COV show $first $OBJECTS -instr-profile=$BUILD_DIR/coverage.profdata $FW_DIR/frontend/elm327/elm327_at.c | less -R"
     ;;
 
 GNU)
