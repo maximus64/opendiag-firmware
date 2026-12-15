@@ -1663,19 +1663,54 @@ static void mode_command(int argc, char **argv) {
 /**
  * @brief Command handler for 'elmtrace'
  *
- * Copies every ELM327 request and reply to this console, whichever transport
- * carries the link. Read-only. Closing the console turns it off again.
+ * Deprecated: the same switch as `trace elm327`, still accepted so existing
+ * notes keep working. Each use says so.
  */
 static void elmtrace_command(int argc, char **argv) {
+    printf("elmtrace is deprecated: use trace elm327 on|off\n");
     if (argc == 2 && strcmp(argv[1], "on") == 0)
-        elm327_trace_set(true);
+        trace_set(TRACE_ELM327, true);
     else if (argc == 2 && strcmp(argv[1], "off") == 0)
-        elm327_trace_set(false);
+        trace_set(TRACE_ELM327, false);
     else if (argc != 1) {
         printf("Usage: elmtrace [on|off]\n");
         return;
     }
-    printf("elmtrace: %s\n", elm327_trace_get() ? "on" : "off");
+    printf("elmtrace: %s\n", trace_get(TRACE_ELM327) ? "on" : "off");
+}
+
+/**
+ * @brief Command handler for 'trace'
+ *
+ * `trace elm327 on` copies every ELM327 request and reply to this console,
+ * whichever transport carries the link. `trace j2534 on` copies the J2534
+ * lines: each request answered, each message queued, received or sent, and
+ * each held read. Both are read-only and stay on across a console disconnect;
+ * they print only while a console is attached.
+ */
+static void trace_command(int argc, char **argv) {
+    trace_t trace;
+
+    if (argc == 1) {
+        printf("trace elm327: %s\n", trace_get(TRACE_ELM327) ? "on" : "off");
+        printf("trace j2534: %s\n", trace_get(TRACE_J2534) ? "on" : "off");
+        return;
+    }
+    if (argc != 3 ||
+        (strcmp(argv[2], "on") != 0 && strcmp(argv[2], "off") != 0)) {
+        printf("Usage: trace [elm327|j2534 on|off]\n");
+        return;
+    }
+    if (strcmp(argv[1], "elm327") == 0)
+        trace = TRACE_ELM327;
+    else if (strcmp(argv[1], "j2534") == 0)
+        trace = TRACE_J2534;
+    else {
+        printf("Usage: trace [elm327|j2534 on|off]\n");
+        return;
+    }
+    trace_set(trace, strcmp(argv[2], "on") == 0);
+    printf("trace %s: %s\n", argv[1], trace_get(trace) ? "on" : "off");
 }
 
 /**
@@ -1794,7 +1829,10 @@ const shell_command_t commands[] = {
     {"mode", mode_command,
      "Show or switch the link's grammar. Usage: mode [<name>]"},
     {"elmtrace", elmtrace_command,
-     "Copy ELM327 requests/replies to this console. Usage: elmtrace [on|off]"},
+     "Deprecated: use trace elm327. Usage: elmtrace [on|off]"},
+    {"trace", trace_command,
+     "Console traces (ELM327 requests, J2534 lines). Usage: trace "
+     "[elm327|j2534 on|off]"},
     {"ctrl", ctrl_command, "Run a control command. Usage: ctrl <command>"},
     {"canport", canport_command,
      "CAN transceiver for the next open: OBD socket or AUX_CAN header "

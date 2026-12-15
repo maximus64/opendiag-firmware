@@ -19,6 +19,7 @@
 #include "pb_encode.h"
 #include "rx_config.h"
 #include "td_test.h"
+#include "utility.h"
 
 static opendiag_Request req;
 static opendiag_Response res;
@@ -2420,4 +2421,28 @@ TEST(rxstat_reports_each_channels_granted_ring_and_counters) {
     TEST_ASSERT_NOT_NULL(strstr(text, want));
     TEST_ASSERT_NOT_NULL(strstr(text, "high water: 400 bytes, 10 messages"));
     TEST_ASSERT_NOT_NULL(strstr(text, "stored: 10, dropped (ring full): 0"));
+}
+
+/* The trace prints only while it is on and a console is attached. Turning it
+ * on changes what is printed, never what the host gets back. */
+TEST(the_j2534_trace_follows_queued_sent_and_held_traffic) {
+    uint32_t ch = connect_can(0);
+
+    trace_set(TRACE_J2534, true);
+    trace_console_attached(true);
+    queue(ch, J2534_CAN, 0, (const uint8_t *)"\0\0\x07\xdf\x01\x02", 6);
+    TEST_ASSERT_EQUAL_INT(0, call());
+    j2534_core_poll();
+    TEST_ASSERT_EQUAL_INT(0, read_message(ch));
+    TEST_ASSERT_EQUAL_INT(J2534_TX_SUCCESS, res.message.rx_status);
+    read_waiting(ch, 100);
+    TEST_ASSERT_TRUE(request_is_held());
+    fake_clock_advance_ms(100);
+    TEST_ASSERT_TRUE(poll_held());
+    TEST_ASSERT_EQUAL_INT(J2534_EMPTY, res.status);
+
+    trace_console_attached(false);
+    TEST_ASSERT_FALSE(trace_enabled(TRACE_J2534));
+    TEST_ASSERT_TRUE(trace_get(TRACE_J2534));
+    trace_set(TRACE_J2534, false);
 }

@@ -1,6 +1,34 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #pragma once
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/**
+ * Console traces: protocol traffic copied to the console as it happens,
+ * switched on with the `trace` shell command. A trace stays on when the console
+ * disconnects, so a capture set up in one console session is still running when
+ * the next one (a phone's debug log) attaches. Lines are written only while a
+ * console is attached, so a trace nobody reads never stalls the link.
+ */
+typedef enum {
+    TRACE_ELM327,
+    TRACE_J2534,
+    TRACE_COUNT,
+} trace_t;
+
+/** Turns a trace on or off. Off at boot. */
+void trace_set(trace_t trace, bool on);
+bool trace_get(trace_t trace);
+
+/** Called by the transport when the console's terminal connects or disconnects.
+ */
+void trace_console_attached(bool attached);
+
+/** True when the trace is on and a console is attached to read it. */
+bool trace_enabled(trace_t trace);
+
 /**
  * @brief Dumps a block of memory to stdout in a standard hexdump format.
  *
