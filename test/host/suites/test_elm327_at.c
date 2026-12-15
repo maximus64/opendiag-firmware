@@ -56,11 +56,27 @@ TEST(echo_is_on_by_default) {
 }
 
 TEST(trace_copies_without_changing_what_the_client_sees) {
-    elm327_trace_set(true);
-    TEST_ASSERT_TRUE(elm327_trace_get());
+    trace_console_attached(true);
+    trace_set(TRACE_ELM327, true);
+    TEST_ASSERT_TRUE(trace_get(TRACE_ELM327));
+    TEST_ASSERT_TRUE(trace_enabled(TRACE_ELM327));
     TEST_ASSERT_EQUAL_STRING("ATI\r" ELM_ID "\r" ELM_PROMPT, elm_ask("ATI\r"));
-    elm327_trace_set(false);
-    TEST_ASSERT_FALSE(elm327_trace_get());
+    trace_set(TRACE_ELM327, false);
+    TEST_ASSERT_FALSE(trace_get(TRACE_ELM327));
+    trace_console_attached(false);
+}
+
+TEST(
+    trace_stays_on_across_a_console_disconnect_and_prints_only_while_attached) {
+    trace_set(TRACE_ELM327, true);
+    trace_console_attached(false);
+    TEST_ASSERT_FALSE(trace_enabled(TRACE_ELM327));
+    trace_console_attached(true);
+    TEST_ASSERT_TRUE(trace_enabled(TRACE_ELM327));
+    trace_console_attached(false);
+    TEST_ASSERT_TRUE(trace_get(TRACE_ELM327));
+    trace_set(TRACE_ELM327, false);
+    TEST_ASSERT_FALSE(trace_enabled(TRACE_ELM327));
 }
 
 TEST(echo_off_suppresses_the_command) {

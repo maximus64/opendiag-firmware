@@ -4,6 +4,7 @@
 #include "esp_timer.h"
 #include "j2534.h"
 
+#define TAG "J2534_WIRE"
 #define WIRE_MAGIC "J253"
 #define WIRE_MAGIC_SIZE 4u
 #define WIRE_VERSION 1u
@@ -128,8 +129,16 @@ static void process_frame(void) {
     uint32_t sequence = j2534_u32(frame + WIRE_SEQUENCE_OFFSET);
     uint8_t operation = frame[WIRE_OPERATION_OFFSET];
 
-    if (j2534_u32(frame + WIRE_HEADER_SIZE + len) != frame_crc(frame, len))
+    /* A frame with a bad CRC is dropped without a reply, so the host waits for
+     * a timeout. The log line is the only trace of why. */
+    uint32_t received_crc = j2534_u32(frame + WIRE_HEADER_SIZE + len);
+    uint32_t expected_crc = frame_crc(frame, len);
+    if (received_crc != expected_crc) {
+        ESP_LOGW(TAG,
+                 "frame dropped: CRC 0x%08lx, expected 0x%08lx, payload %u",
+                 (unsigned long)received_crc, (unsigned long)expected_crc, len);
         return;
+    }
 
     if (flags == WIRE_FETCH) {
         if (!len && wire.response_ready && sequence == wire.sequence &&
@@ -218,6 +227,8 @@ static void feed(const uint8_t *data, size_t len) {
         payload_len = get_le16(wire.frame + WIRE_LENGTH_OFFSET);
         if (wire.frame[WIRE_VERSION_OFFSET] != WIRE_VERSION ||
             payload_len > J2534_FRAGMENT_MAX) {
+            ESP_LOGW(TAG, "frame header dropped: version %u, payload %u",
+                     wire.frame[WIRE_VERSION_OFFSET], payload_len);
             wire.frame_used = 0;
             continue;
         }
