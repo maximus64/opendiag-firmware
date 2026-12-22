@@ -238,11 +238,6 @@ void link_set(link_transport_t t) {
  * would make the whole feature unusable.
  */
 static void usb_line_state_changed(int itf, bool connected) {
-    /* Traces stay on across a disconnect; they print only while a console is
-     * attached, so none is written to a host that stopped reading. */
-    if (itf == USB_CDC_INTERFACE_SHELL) {
-        trace_console_attached(connected);
-    }
     if (itf != USB_CDC_INTERFACE_DATA) {
         return;
     }

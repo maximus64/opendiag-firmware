@@ -20,10 +20,12 @@
 
 #define TAG "J2534"
 /* The info lines are the J2534 trace (`trace j2534 on`). Warnings are not
- * traced: they always print, because they mark a frame that was lost. */
+ * traced: they always print, because they mark a frame that was lost. Every
+ * trace line reads the switch through j2534_tracing(). */
+static bool j2534_tracing(void) { return trace_get(TRACE_J2534); }
 #define J2534_TRACE(...)                                                       \
     do {                                                                       \
-        if (trace_enabled(TRACE_J2534))                                        \
+        if (j2534_tracing())                                                   \
             ESP_LOGI(TAG, __VA_ARGS__);                                        \
     } while (0)
 #define CHANNELS (J2534_PHYSICAL_MAX + J2534_LOGICAL_MAX)
@@ -157,6 +159,8 @@ static opendiag_Response response;
 static struct {
     bool active;
     uint32_t deadline_us;
+    /* The wire sequence the request arrived under, for the trace. */
+    uint32_t sequence;
 } held;
 /* Rises with everything a poll does; see vif_frontend_t.progress. */
 static uint32_t progress;
@@ -280,49 +284,107 @@ static bool open_rx_ring(channel_t *channel) {
     return j2534_rx_open(&channel->rx, preferred, J2534_RX_RING_FLOOR_BYTES);
 }
 
-/* The start of a message for the console. A CAN message leads with its
- * identifier, so these bytes show which frame it was and where its payload
- * starts. */
+/* The start of a message for the console, as hex: the first LOG_BYTES bytes,
+ * three characters each. A CAN frame's bytes lead with its identifier, so the
+ * line shows which frame it was and where its payload starts. */
 #define LOG_BYTES 12u
-static void log_message(const char *what, uint32_t protocol, uint32_t status,
-                        const uint8_t *data, size_t len) {
-    char hex[3 * LOG_BYTES + 1] = "";
-    size_t shown = len < LOG_BYTES ? len : LOG_BYTES;
-
-    if (!trace_enabled(TRACE_J2534))
-        return;
-    for (size_t i = 0; i < shown; i++)
+static void hex_prefix(char hex[3 * LOG_BYTES + 1], const uint8_t *data,
+                       size_t shown) {
+    hex[0] = '\0';
+    for (size_t i = 0; i < shown && i < LOG_BYTES; i++)
         snprintf(hex + 3 * i, 4, "%02x ", data[i]);
-    ESP_LOGI(TAG, "%s: protocol %lu, status 0x%08lx, %u bytes: %s", what,
+}
+
+/* A CAN identifier as the trace prints it: three digits for a standard frame,
+ * eight for an extended one. */
+static const char *id_text(char text[9], uint32_t id) {
+    if (id & CAN_EFF_FLAG)
+        snprintf(text, 9, "%08lx", (unsigned long)(id & CAN_EFF_MASK));
+    else
+        snprintf(text, 9, "%03lx", (unsigned long)(id & CAN_SFF_MASK));
+    return text;
+}
+
+/* The status word's record kind, from its bits. The indication flag alone does
+ * not say which: a first frame, a break, an echo of our own frame and a failed
+ * send are all indications. */
+static const char *rx_label(uint32_t status) {
+    if (status & J2534_TX_FAILED)
+        return "transmit failed";
+    if (status & J2534_TX_SUCCESS)
+        return "transmit confirmed";
+    if (status & J2534_ERROR)
+        return "error";
+    if (status & J2534_BREAK)
+        return "break";
+    if (status & J2534_START)
+        return "first frame";
+    if (status & J2534_TX_MSG)
+        return "echo";
+    if (status & J2534_PADDING)
+        return "padding error";
+    return "received";
+}
+
+/* A message line. The channel and handle let it be matched to the host's
+ * request and to the frame it became on the bus; a handle of 0 is none. */
+static void log_message(const char *what, uint32_t channel, uint32_t handle,
+                        uint32_t protocol, uint32_t status, const uint8_t *data,
+                        size_t len) {
+    char hex[3 * LOG_BYTES + 1];
+
+    if (!j2534_tracing())
+        return;
+    hex_prefix(hex, data, len);
+    ESP_LOGI(TAG,
+             "%s: channel %lu, handle %lu, protocol %lu, status 0x%08lx, %u "
+             "bytes: %s",
+             what, (unsigned long)channel, (unsigned long)handle,
              (unsigned long)protocol, (unsigned long)status, (unsigned)len,
              hex);
 }
 
-/* Every CAN frame the adapter moves, received or transmitted, whether or not a
- * channel's filter would pass it. The ID is the first four bytes, as in the
- * other lines. This is the bus record that elmtrace gives for ELM327. */
-static void trace_bus_frame(const char *what, const struct can_frame *frame) {
-    uint8_t data[12];
+/* A CAN frame the adapter moves, received or transmitted, whether or not a
+ * channel's filter would pass it. A remote request carries no data, so its
+ * length is shown without bytes. */
+static void trace_frame(const char *what, uint32_t channel, uint32_t handle,
+                        uint32_t id, const uint8_t *data, size_t len) {
+    char text[9];
+    char hex[3 * LOG_BYTES + 1];
+    bool remote = id & CAN_RTR_FLAG;
 
-    if (!trace_enabled(TRACE_J2534))
+    if (!j2534_tracing())
         return;
-    put_be32(data, frame->id & CAN_EFF_MASK);
-    memcpy(data + 4, frame->data, frame->dlc);
-    log_message(what, J2534_CAN, 0, data, frame->dlc + 4);
+    hex_prefix(hex, data, remote ? 0 : len);
+    ESP_LOGI(TAG, "%s: channel %lu, handle %lu, id %s%s, %u bytes: %s", what,
+             (unsigned long)channel, (unsigned long)handle, id_text(text, id),
+             remote ? " (remote)" : "", (unsigned)len, hex);
+}
+
+/* The ring has dropped messages, and the host is now told so: the mark rides on
+ * the message being stored, or on an empty read. One line per overflow, with
+ * the count since the last report. */
+static void report_overflow(channel_t *channel, uint32_t lost) {
+    ESP_LOGW(
+        TAG,
+        "receive ring overflow reported to host: channel %lu, %lu messages "
+        "dropped since the last report",
+        (unsigned long)channel->id, (unsigned long)lost);
 }
 
 static void enqueue_rx(channel_t *channel, uint32_t handle, uint32_t status,
                        uint32_t timestamp, const uint8_t *data, size_t len,
                        bool indication) {
     size_t total = MSG_HEADER + len;
-    if (!j2534_rx_reserve(&channel->rx, total)) {
-        /* The frame is lost here with no status to the host, so a read that
-         * waits for it times out. */
-        ESP_LOGW(TAG, "receive ring full: protocol %lu, %u bytes dropped",
-                 (unsigned long)channel->protocol, (unsigned)len);
+    /* A frame that does not fit is lost with no status to the host, so a read
+     * that waits for it times out; the overflow report says so. */
+    if (!j2534_rx_reserve(&channel->rx, total))
         return;
-    }
 
+    /* The mark is cleared when this message is stored, so the count is read
+     * first. */
+    bool reporting = channel->rx.overflow;
+    uint32_t lost = channel->rx.overflow_drops;
     uint8_t header[MSG_HEADER];
 
     j2534_put32(header, channel->protocol);
@@ -336,8 +398,10 @@ static void enqueue_rx(channel_t *channel, uint32_t handle, uint32_t status,
     j2534_rx_write(&channel->rx, 0, header, sizeof(header));
     j2534_rx_write(&channel->rx, MSG_HEADER, data, len);
     j2534_rx_commit(&channel->rx, total);
-    log_message(indication ? "sent" : "received", channel->protocol, status,
-                data, len);
+    if (reporting)
+        report_overflow(channel, lost);
+    log_message(rx_label(status), channel->id, handle, channel->protocol,
+                status, data, len);
 }
 
 static bool filter_accepts(channel_t *channel, const uint8_t *data, size_t len,
@@ -527,6 +591,16 @@ static void confirm_train(channel_t *channel, const pending_tx_t *pending,
     }
 }
 
+/* The handle of the message a bus transmit carries. A queued message's handle
+ * stays in its channel's tx record until it completes (tx_done); a scheduled
+ * one carries it in pending. */
+static uint32_t transmit_handle(const channel_t *channel,
+                                const pending_tx_t *pending) {
+    if (pending->kind == TX_MESSAGE && channel && channel->tx_len)
+        return j2534_u32(channel->tx + 4);
+    return pending->handle;
+}
+
 static void finish_bus_tx(channel_t *physical, const bus_tx_result_t *result) {
     pending_tx_t pending = physical->pending;
     memset(&physical->pending, 0, sizeof(physical->pending));
@@ -534,9 +608,26 @@ static void finish_bus_tx(channel_t *physical, const bus_tx_result_t *result) {
     if (physical->bus == VIF_BUS_CAN) {
         unsigned sent = result->train ? result->train->sent
                                       : (result->status == 0 ? 1u : 0u);
-        for (unsigned i = 0; i < sent && i < pending.frames; i++) {
-            trace_bus_frame("bus tx", &physical->train[i]);
-            echo_can(physical, &physical->train[i],
+        uint32_t handle = transmit_handle(channel, &pending);
+
+        for (unsigned i = 0; i < pending.frames; i++) {
+            const struct can_frame *frame = &physical->train[i];
+
+            /* A frame that did not go out has no echo, and is the only trace
+             * of a lost flow control or data frame. */
+            if (i >= sent) {
+                char text[9];
+
+                J2534_TRACE("bus tx failed: channel %lu, handle %lu, id %s, "
+                            "status %d",
+                            (unsigned long)pending.channel,
+                            (unsigned long)handle, id_text(text, frame->id),
+                            result->status);
+                continue;
+            }
+            trace_frame("bus tx", pending.channel, handle, frame->id,
+                        frame->data, frame->dlc);
+            echo_can(physical, frame,
                      result->train ? result->train->ended_us[i]
                                    : result->ended_us);
         }
@@ -895,6 +986,9 @@ static void poll_rx(channel_t *channel) {
         size_t len = msg.len;
 
         if (channel->protocol == J2534_CAN) {
+            /* Traced before the checks below, which drop frames from the
+             * channels, so the bus record holds every frame received. */
+            trace_frame("bus rx", channel->id, 0, msg.id, data, len);
             if ((msg.id & CAN_RTR_FLAG) || len > 8)
                 continue;
 
@@ -905,7 +999,6 @@ static void poll_rx(channel_t *channel) {
             struct can_frame frame = {.id = msg.id, .dlc = len};
 
             memcpy(frame.data, data, len);
-            trace_bus_frame("bus rx", &frame);
             for (unsigned i = J2534_PHYSICAL_MAX; i < CHANNELS; i++)
                 if (channels[i].parent == channel->id)
                     logical_receive(&channels[i], &frame, msg.timestamp_us);
@@ -1742,7 +1835,7 @@ static uint32_t select_channels(const opendiag_Select *select) {
  * EMPTY, so the host learns of a loss exactly once and where it fell. */
 static uint32_t empty_status(channel_t *channel) {
     if (channel->rx.overflow) {
-        channel->rx.overflow = false;
+        report_overflow(channel, j2534_rx_take_overflow(&channel->rx));
         return J2534_OVERFLOW;
     }
     return J2534_EMPTY;
@@ -1859,8 +1952,8 @@ static uint32_t queue_message(channel_t *channel, const opendiag_Queue *queue) {
         return J2534_FULL;
 
     store_tx(channel, message);
-    log_message("queued", message->protocol, 0, message->data.bytes,
-                message->data.size);
+    log_message("queued", channel->id, message->handle, message->protocol, 0,
+                message->data.bytes, message->data.size);
     response.count = 1;
     return J2534_OK;
 }
@@ -2295,8 +2388,8 @@ static size_t encode_response(uint8_t out[J2534_RPC_MAX]) {
     return output.bytes_written;
 }
 
-size_t j2534_core_request(uint8_t op, const uint8_t *in, size_t len,
-                          uint8_t out[J2534_RPC_MAX]) {
+size_t j2534_core_request(uint8_t op, uint32_t sequence, const uint8_t *in,
+                          size_t len, uint8_t out[J2534_RPC_MAX]) {
     held.active = false;
     memset(&request, 0, sizeof(request));
     memset(&response, 0, sizeof(response));
@@ -2305,8 +2398,9 @@ size_t j2534_core_request(uint8_t op, const uint8_t *in, size_t len,
     if (!pb_decode(&input, opendiag_Request_fields, &request) ||
         request.which_command != (unsigned)op + 1) {
         response.status = J2534_MSG;
-        ESP_LOGW(TAG, "request op %u (%u bytes) refused: does not decode",
-                 (unsigned)op, (unsigned)len);
+        ESP_LOGW(TAG,
+                 "request seq %lu op %u (%u bytes) refused: does not decode",
+                 (unsigned long)sequence, (unsigned)op, (unsigned)len);
     } else {
         response.status = dispatch_request();
         uint32_t timeout_ms = wait_ms();
@@ -2314,14 +2408,17 @@ size_t j2534_core_request(uint8_t op, const uint8_t *in, size_t len,
             if (timeout_ms > J2534_WAIT_MAX_MS)
                 timeout_ms = J2534_WAIT_MAX_MS;
             held.active = true;
+            held.sequence = sequence;
             held.deadline_us = now_us() + timeout_ms * 1000u;
-            J2534_TRACE("request op %u (%u bytes) held up to %lu ms",
-                        (unsigned)op, (unsigned)len, (unsigned long)timeout_ms);
+            J2534_TRACE("request seq %lu op %u (%u bytes) held up to %lu ms",
+                        (unsigned long)sequence, (unsigned)op, (unsigned)len,
+                        (unsigned long)timeout_ms);
             return J2534_CORE_HELD;
         }
     }
-    J2534_TRACE("request op %u (%u bytes) -> status 0x%02lx", (unsigned)op,
-                (unsigned)len, (unsigned long)response.status);
+    J2534_TRACE("request seq %lu op %u (%u bytes) -> status 0x%02lx",
+                (unsigned long)sequence, (unsigned)op, (unsigned)len,
+                (unsigned long)response.status);
     return encode_response(out);
 }
 
@@ -2334,7 +2431,8 @@ bool j2534_core_take_held(uint8_t out[J2534_RPC_MAX], size_t *len) {
     response.status = dispatch_request();
     if (still_waiting() && (int32_t)(now_us() - held.deadline_us) < 0)
         return false;
-    J2534_TRACE("held request %s: status 0x%02lx",
+    J2534_TRACE("held request seq %lu %s: status 0x%02lx",
+                (unsigned long)held.sequence,
                 still_waiting() ? "timed out" : "answered",
                 (unsigned long)response.status);
     held.active = false;

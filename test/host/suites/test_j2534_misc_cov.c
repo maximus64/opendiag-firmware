@@ -28,7 +28,7 @@ static void command(unsigned tag) {
 static uint32_t call(void) {
     pb_ostream_t output = pb_ostream_from_buffer(encoded, sizeof(encoded));
     TEST_ASSERT_TRUE(pb_encode(&output, opendiag_Request_fields, &req));
-    size_t len = j2534_core_request(req.which_command - 1, encoded,
+    size_t len = j2534_core_request(req.which_command - 1, 0, encoded,
                                     output.bytes_written, reply);
     pb_istream_t input = pb_istream_from_buffer(reply, len);
     memset(&res, 0, sizeof(res));
@@ -291,12 +291,12 @@ TEST(failed_close_retains_handle_for_retry) {
 }
 TEST(protobuf_rejects_truncation_and_wrong_command) {
     const uint8_t truncated[] = {0x22, 10, 1};
-    size_t n = j2534_core_request(3, truncated, sizeof(truncated), reply);
+    size_t n = j2534_core_request(3, 0, truncated, sizeof(truncated), reply);
     pb_istream_t in = pb_istream_from_buffer(reply, n);
     TEST_ASSERT_TRUE(pb_decode(&in, opendiag_Response_fields, &res));
     TEST_ASSERT_EQUAL_INT(J2534_MSG, res.status);
     const uint8_t open[] = {0x12, 0};
-    n = j2534_core_request(3, open, sizeof(open), reply);
+    n = j2534_core_request(3, 0, open, sizeof(open), reply);
     in = pb_istream_from_buffer(reply, n);
     TEST_ASSERT_TRUE(pb_decode(&in, opendiag_Response_fields, &res));
     TEST_ASSERT_EQUAL_INT(J2534_MSG, res.status);

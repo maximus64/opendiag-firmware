@@ -140,8 +140,11 @@ uint32_t j2534_core_progress(void);
 /* j2534_core_request() result for a request answered later, from
  * j2534_core_take_held(). */
 #define J2534_CORE_HELD SIZE_MAX
-size_t j2534_core_request(uint8_t op, const uint8_t *in, size_t len,
-                          uint8_t out[J2534_RPC_MAX]);
+/* @p sequence is the wire sequence the request arrived under, or 0 when there
+ * is none. It is only printed in the trace, so the console lines can be matched
+ * to the host's. */
+size_t j2534_core_request(uint8_t op, uint32_t sequence, const uint8_t *in,
+                          size_t len, uint8_t out[J2534_RPC_MAX]);
 /* After each poll: the held request's answer once it has one or times out. */
 bool j2534_core_take_held(uint8_t out[J2534_RPC_MAX], size_t *len);
 /* The host has moved on, so a held request must not be answered. */

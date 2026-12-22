@@ -82,6 +82,41 @@ int idf_stub_log_enabled(void) {
     return cached;
 }
 
+#define LOG_CAPTURE_SIZE 8192
+static char log_capture[LOG_CAPTURE_SIZE];
+static size_t log_capture_used;
+static bool log_capturing;
+
+void idf_stub_log_capture_start(void) {
+    log_capture[0] = '\0';
+    log_capture_used = 0;
+    log_capturing = true;
+}
+
+const char *idf_stub_log_capture_stop(void) {
+    log_capturing = false;
+    return log_capture;
+}
+
+void idf_stub_log_write(char level, const char *tag, const char *fmt, ...) {
+    char text[256];
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof(text), fmt, ap);
+    va_end(ap);
+    if (log_capturing) {
+        size_t room = LOG_CAPTURE_SIZE - log_capture_used;
+        int n = snprintf(log_capture + log_capture_used, room, "%c (%s) %s\n",
+                         level, tag, text);
+
+        if (n > 0)
+            log_capture_used += (size_t)n < room ? (size_t)n : room - 1;
+    }
+    if (idf_stub_log_enabled())
+        fprintf(stderr, "%c (%s) %s\n", level, tag, text);
+}
+
 /* ------------------------------------------------------------------ *
  * Fake clock
  * ------------------------------------------------------------------ */

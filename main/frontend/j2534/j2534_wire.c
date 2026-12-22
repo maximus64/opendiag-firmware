@@ -189,8 +189,9 @@ static void process_frame(void) {
     }
 
     wire.assembling_request = false;
-    size_t response_len = j2534_core_request(wire.operation, wire.request,
-                                             wire.request_len, wire.response);
+    size_t response_len =
+        j2534_core_request(wire.operation, wire.sequence, wire.request,
+                           wire.request_len, wire.response);
     if (response_len == J2534_CORE_HELD) {
         wire.held = true;
         return;
@@ -203,7 +204,22 @@ static void process_frame(void) {
 static void feed(const uint8_t *data, size_t len) {
     uint32_t current_us = (uint32_t)esp_timer_get_time();
 
+    /* Input is checked for the gap only when the next byte arrives, so a
+     * discard is reported here, after the idle time has passed. */
     if ((uint32_t)(current_us - wire.last_input_us) > WIRE_TIMEOUT_US) {
+        unsigned long idle_ms =
+            (unsigned long)((uint32_t)(current_us - wire.last_input_us) /
+                            1000u);
+
+        if (wire.assembling_request)
+            ESP_LOGW(TAG,
+                     "request discarded after %lu ms without input: %u "
+                     "bytes received",
+                     idle_ms, (unsigned)wire.request_len);
+        if (wire.frame_used)
+            ESP_LOGW(TAG,
+                     "frame discarded after %lu ms without input: %u bytes",
+                     idle_ms, (unsigned)wire.frame_used);
         wire.frame_used = 0;
         wire.assembling_request = false;
     }

@@ -5,17 +5,10 @@
 #include "esp_timer.h"
 
 static volatile bool trace_flag[TRACE_COUNT];
-static volatile bool console_attached;
 
 void trace_set(trace_t trace, bool on) { trace_flag[trace] = on; }
 
 bool trace_get(trace_t trace) { return trace_flag[trace]; }
-
-void trace_console_attached(bool attached) { console_attached = attached; }
-
-bool trace_enabled(trace_t trace) {
-    return trace_flag[trace] && console_attached;
-}
 
 void hexdump(const void *data, size_t size) {
     const unsigned char *byte_data = (const unsigned char *)data;

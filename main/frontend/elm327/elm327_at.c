@@ -288,14 +288,14 @@ static void elm327_uart_flush(elm327_ctx_t *e);
 
 /** One line per call: '>' request from the client, '<' reply. CR shows as
  * '|', other control bytes as '.', long replies are split. The trace is the
- * console trace in utility.h: on by `trace elm327 on`, and only written while a
- * console is attached. Read-only: it only copies bytes. */
+ * console trace in utility.h: on by `trace elm327 on`. Read-only: it only
+ * copies bytes. */
 static void elm327_trace(char dir, const void *data, size_t len) {
     const uint8_t *p = data;
     char line[121];
     size_t n = 0;
 
-    if (!trace_enabled(TRACE_ELM327))
+    if (!trace_get(TRACE_ELM327))
         return;
     for (size_t i = 0; i < len; i++) {
         uint8_t c = p[i];

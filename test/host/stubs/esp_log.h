@@ -15,12 +15,19 @@
 /** True when TD_VERBOSE is set in the environment. */
 int idf_stub_log_enabled(void);
 
+/** Records one log line for a capture in progress, and prints it when
+ *  TD_VERBOSE is set. */
+void idf_stub_log_write(char level, const char *tag, const char *fmt, ...);
+
+/** Starts recording log lines, discarding any recorded before. */
+void idf_stub_log_capture_start(void);
+
+/** Stops recording. Returns the lines recorded, one per log call, as
+ *  "<level> (<tag>) <text>\n". Lines past the end of the buffer are dropped. */
+const char *idf_stub_log_capture_stop(void);
+
 #define IDF_STUB_LOG(level, tag, fmt, ...)                                     \
-    do {                                                                       \
-        if (idf_stub_log_enabled()) {                                          \
-            fprintf(stderr, "%c (%s) " fmt "\n", level, tag, ##__VA_ARGS__);   \
-        }                                                                      \
-    } while (0)
+    idf_stub_log_write(level, tag, fmt, ##__VA_ARGS__)
 
 #define ESP_LOGE(tag, fmt, ...) IDF_STUB_LOG('E', tag, fmt, ##__VA_ARGS__)
 #define ESP_LOGW(tag, fmt, ...) IDF_STUB_LOG('W', tag, fmt, ##__VA_ARGS__)
