@@ -16,8 +16,10 @@
 int idf_stub_log_enabled(void);
 
 /** Records one log line for a capture in progress, and prints it when
- *  TD_VERBOSE is set. */
-void idf_stub_log_write(char level, const char *tag, const char *fmt, ...);
+ *  TD_VERBOSE is set. The attribute has the compiler check each log call's
+ *  arguments against its format string, as ESP-IDF's own macros do. */
+void idf_stub_log_write(char level, const char *tag, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
 
 /** Starts recording log lines, discarding any recorded before. */
 void idf_stub_log_capture_start(void);
