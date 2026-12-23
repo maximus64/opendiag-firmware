@@ -295,7 +295,7 @@ reading the console, so switch it off when the capture is finished.
 For the J2534 path, type `trace j2534 on`. It copies each request the adapter answers, each message
 queued to transmit, received, echoed or sent, with its channel and handle, and each held read as it is
 answered or times out. It also copies every CAN frame the adapter receives (`bus rx`) and transmits
-(`bus tx`), whether or not a channel's filter would pass it, so a reply that the adapter never saw is
+(`bus tx`), whether or not a channel's filter would pass it, so a reply that a filter dropped is
 visible too. A frame that failed to go out is copied as `bus tx failed`, with the status the bus gave.
 Each request line carries the sequence number the host sent, so a console line can be matched to the
 host's log. Turn the traces on before the session you want to capture; they stay on until you turn them
@@ -520,7 +520,7 @@ for the list of commands.
 | `mode <name>` | Switch mode, for example `mode slcan` |
 | `trace` | Show whether each console trace is on |
 | `trace elm327 on` / `trace elm327 off` | Copy every ELM327 request (`ELMTRC: >`) and reply (`ELMTRC: <`) to this console, whether the link is on USB or Bluetooth. Read-only. The trace stays on when the console disconnects, and its lines are written whether or not a console is reading |
-| `trace j2534 on` / `trace j2534 off` | Copy the J2534 lines to this console: each request answered (with its wire sequence), each message queued, received, echoed or sent (with its channel and handle), each held read answered or timed out, and every CAN frame received (`bus rx`) or transmitted (`bus tx`), with its identifier, 3 digits for a standard frame and 8 for an extended one. A transmit that failed is `bus tx failed`. Warnings print whether or not it is on: a frame dropped for a bad CRC, header or unknown length, a receive ring overflow (once for each report to the host, with the number of messages dropped), a partial frame or request discarded after 2 s without input, and a request that does not decode. Same rules as `trace elm327` |
+| `trace j2534 on` / `trace j2534 off` | Copy the J2534 lines to this console: each request answered (with its wire sequence), each message queued, received, echoed or sent (with its channel and handle), each held read answered or timed out, and every CAN frame received (`bus rx`) or transmitted (`bus tx`), with its identifier, 3 digits for a standard frame and 8 for an extended one. A transmit that failed is `bus tx failed`. Warnings print whether or not it is on: a frame dropped for a bad CRC, header or unknown length, a receive ring overflow (once for each report to the host, with the number of messages dropped), frames lost by the bus driver before they reached the ring (once for each report to the host), a partial frame or request discarded after 2 s without input, and a request that does not decode. Same rules as `trace elm327` |
 | `elmtrace on` / `elmtrace off` | Deprecated: the same switch as `trace elm327`. Still accepted, and prints a notice each time it is used |
 | `ctrl <command>` | Run a [control command](#control-commands) |
 | `canport obd` / `canport aux` | Choose where the next CAN open goes: the OBD socket (pins 6/14, default) or the AUX_CAN header J3 (pin 1 CAN-H, pin 2 CAN-L, pin 3 GND, no termination). `aux` is always listen-only, so a tapped bus is never driven. Only one CAN at a time. A reset goes back to `obd` |

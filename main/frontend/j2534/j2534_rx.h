@@ -32,11 +32,12 @@ typedef struct {
     size_t head; /* offset of the oldest stored byte */
     size_t used; /* stored bytes */
     size_t messages;
-    /* A message was dropped since the last one stored. */
+    /* Something was lost since the host was last told: a message this ring
+     * dropped, or frames the bus reported lost before it. */
     bool overflow;
-    /* Messages dropped since the overflow mark was last reported to the host.
-     */
-    uint32_t overflow_drops;
+    /* What the mark stands for, counted since the host was last told. */
+    uint32_t overflow_drops; /* messages this ring dropped */
+    uint32_t overflow_marks; /* times the bus reported frames lost */
 
     /* Counters. They survive reset() and are cleared by open(). */
     size_t high_water_bytes;
@@ -74,9 +75,9 @@ void j2534_rx_close(j2534_rx_ring_t *ring);
 /** Discard every stored message and the overflow mark. Counters stay. */
 void j2534_rx_reset(j2534_rx_ring_t *ring);
 
-/** Clear the overflow mark once the host has been told of it, and return how
- *  many messages were dropped since it was last reported. */
-uint32_t j2534_rx_take_overflow(j2534_rx_ring_t *ring);
+/** Clear the overflow mark and the counts behind it, once the host has been
+ *  told. */
+void j2534_rx_clear_overflow(j2534_rx_ring_t *ring);
 
 /** Whether a message of @p total bytes fits. A message that does not is counted
  *  as dropped and sets the overflow mark. */

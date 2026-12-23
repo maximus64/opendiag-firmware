@@ -98,6 +98,9 @@ typedef struct {
     tx_kind_t kind;
     uint32_t channel;
     uint32_t job;
+    /* The host's handle for the message being sent, 0 for flow control. Kept
+     * here because the channel's tx record can hold a newer message by the time
+     * a cancelled frame completes. */
     uint32_t handle;
     bool discard;
     bool confirmed;
@@ -361,30 +364,36 @@ static void trace_frame(const char *what, uint32_t channel, uint32_t handle,
              remote ? " (remote)" : "", (unsigned)len, hex);
 }
 
-/* The ring has dropped messages, and the host is now told so: the mark rides on
- * the message being stored, or on an empty read. One line per overflow, with
- * the count since the last report. */
-static void report_overflow(channel_t *channel, uint32_t lost) {
-    ESP_LOGW(
-        TAG,
-        "receive ring overflow reported to host: channel %lu, %lu messages "
-        "dropped since the last report",
-        (unsigned long)channel->id, (unsigned long)lost);
+/* Messages were lost, and the host is now told so: the mark rides on the
+ * message being stored, or on an empty read. Call it before the mark is
+ * cleared, which also clears the counts. The host gets one mark whichever
+ * buffer lost them, but the remedy differs, so each cause has its own line. */
+static void report_overflow(const channel_t *channel) {
+    const j2534_rx_ring_t *rx = &channel->rx;
+
+    if (rx->overflow_drops)
+        ESP_LOGW(
+            TAG,
+            "receive ring overflow reported to host: channel %lu, %lu messages "
+            "dropped since the last report",
+            (unsigned long)channel->id, (unsigned long)rx->overflow_drops);
+    if (rx->overflow_marks)
+        ESP_LOGW(TAG,
+                 "bus driver loss reported to host: channel %lu, %lu loss "
+                 "events since the last report",
+                 (unsigned long)channel->id, (unsigned long)rx->overflow_marks);
 }
 
 static void enqueue_rx(channel_t *channel, uint32_t handle, uint32_t status,
                        uint32_t timestamp, const uint8_t *data, size_t len,
                        bool indication) {
     size_t total = MSG_HEADER + len;
-    /* A frame that does not fit is lost with no status to the host, so a read
-     * that waits for it times out; the overflow report says so. */
+    /* A message that does not fit is dropped, and the ring remembers it. The
+     * host is told by RX_OVERFLOW on the next message stored, or by
+     * J2534_OVERFLOW from a read that finds the ring empty. */
     if (!j2534_rx_reserve(&channel->rx, total))
         return;
 
-    /* The mark is cleared when this message is stored, so the count is read
-     * first. */
-    bool reporting = channel->rx.overflow;
-    uint32_t lost = channel->rx.overflow_drops;
     uint8_t header[MSG_HEADER];
 
     j2534_put32(header, channel->protocol);
@@ -397,9 +406,9 @@ static void enqueue_rx(channel_t *channel, uint32_t handle, uint32_t status,
     j2534_put32(header + 24, indication ? 0 : len);
     j2534_rx_write(&channel->rx, 0, header, sizeof(header));
     j2534_rx_write(&channel->rx, MSG_HEADER, data, len);
+    if (channel->rx.overflow)
+        report_overflow(channel);
     j2534_rx_commit(&channel->rx, total);
-    if (reporting)
-        report_overflow(channel, lost);
     log_message(rx_label(status), channel->id, handle, channel->protocol,
                 status, data, len);
 }
@@ -538,8 +547,13 @@ static void cancel_channel_tx(channel_t *channel) {
     vif_bus_tx_cancel(VIF_OWNER_LINK, physical->bus);
 }
 
+/* The host's handle for the message in the channel's tx record. */
+static uint32_t queued_handle(const channel_t *channel) {
+    return j2534_u32(channel->tx + 4);
+}
+
 static void tx_done(channel_t *channel, bool ok) {
-    uint32_t handle = j2534_u32(channel->tx + 4);
+    uint32_t handle = queued_handle(channel);
 
     progress++;
     if (handle)
@@ -591,16 +605,6 @@ static void confirm_train(channel_t *channel, const pending_tx_t *pending,
     }
 }
 
-/* The handle of the message a bus transmit carries. A queued message's handle
- * stays in its channel's tx record until it completes (tx_done); a scheduled
- * one carries it in pending. */
-static uint32_t transmit_handle(const channel_t *channel,
-                                const pending_tx_t *pending) {
-    if (pending->kind == TX_MESSAGE && channel && channel->tx_len)
-        return j2534_u32(channel->tx + 4);
-    return pending->handle;
-}
-
 static void finish_bus_tx(channel_t *physical, const bus_tx_result_t *result) {
     pending_tx_t pending = physical->pending;
     memset(&physical->pending, 0, sizeof(physical->pending));
@@ -608,7 +612,6 @@ static void finish_bus_tx(channel_t *physical, const bus_tx_result_t *result) {
     if (physical->bus == VIF_BUS_CAN) {
         unsigned sent = result->train ? result->train->sent
                                       : (result->status == 0 ? 1u : 0u);
-        uint32_t handle = transmit_handle(channel, &pending);
 
         for (unsigned i = 0; i < pending.frames; i++) {
             const struct can_frame *frame = &physical->train[i];
@@ -621,11 +624,11 @@ static void finish_bus_tx(channel_t *physical, const bus_tx_result_t *result) {
                 J2534_TRACE("bus tx failed: channel %lu, handle %lu, id %s, "
                             "status %d",
                             (unsigned long)pending.channel,
-                            (unsigned long)handle, id_text(text, frame->id),
-                            result->status);
+                            (unsigned long)pending.handle,
+                            id_text(text, frame->id), result->status);
                 continue;
             }
-            trace_frame("bus tx", pending.channel, handle, frame->id,
+            trace_frame("bus tx", pending.channel, pending.handle, frame->id,
                         frame->data, frame->dlc);
             echo_can(physical, frame,
                      result->train ? result->train->ended_us[i]
@@ -725,11 +728,11 @@ static void submit_bus_tx(channel_t *channel, tx_kind_t kind, uint32_t job,
     }
 }
 
-static void submit_can(channel_t *channel, tx_kind_t kind,
+static void submit_can(channel_t *channel, tx_kind_t kind, uint32_t handle,
                        const struct can_frame *frame) {
     bus_msg_t msg;
     bus_msg_tx(&msg, frame->data, frame->dlc, frame->id);
-    submit_bus_tx(channel, kind, 0, 0, &msg, 0);
+    submit_bus_tx(channel, kind, 0, handle, &msg, 0);
 }
 
 /* Link task only, like scratch: too large for its stack. */
@@ -764,13 +767,14 @@ static void submit_isotp(channel_t *channel, const struct can_frame *first) {
                ISOTP_FRAME)
         count++;
     if (count == 1) {
-        submit_can(channel, TX_ISOTP, first);
+        submit_can(channel, TX_ISOTP, queued_handle(channel), first);
         return;
     }
     progress++;
     physical->pending = (pending_tx_t){
         .kind = TX_ISOTP,
         .channel = channel->id,
+        .handle = queued_handle(channel),
         .rx_generation = channel->rx_generation,
         .frames = count,
     };
@@ -829,7 +833,7 @@ static void poll_tx(channel_t *channel) {
                    be32(data) | (flags & J2534_29BIT ? CAN_EFF_FLAG : 0));
     else
         bus_msg_tx(&msg, data, len, 0);
-    submit_bus_tx(channel, TX_MESSAGE, 0, 0, &msg,
+    submit_bus_tx(channel, TX_MESSAGE, 0, queued_handle(channel), &msg,
                   flags & J2534_WAIT_P3 ? BUS_TX_WAIT_P3_MIN_ONLY : 0);
 }
 
@@ -1075,7 +1079,7 @@ static void service_bus(channel_t *physical) {
         if (!flow)
             break;
         flow->flow_control_pending = false;
-        submit_can(flow, TX_FLOW_CONTROL, &flow->flow_control);
+        submit_can(flow, TX_FLOW_CONTROL, 0, &flow->flow_control);
         collect_bus_tx(physical);
         if (physical->pending.kind != TX_NONE)
             return;
@@ -1835,7 +1839,8 @@ static uint32_t select_channels(const opendiag_Select *select) {
  * EMPTY, so the host learns of a loss exactly once and where it fell. */
 static uint32_t empty_status(channel_t *channel) {
     if (channel->rx.overflow) {
-        report_overflow(channel, j2534_rx_take_overflow(&channel->rx));
+        report_overflow(channel);
+        j2534_rx_clear_overflow(&channel->rx);
         return J2534_OVERFLOW;
     }
     return J2534_EMPTY;

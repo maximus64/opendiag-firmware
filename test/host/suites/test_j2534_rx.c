@@ -146,12 +146,19 @@ TEST(a_loss_reported_by_the_bus_is_marked_and_counted_apart_from_drops) {
     TEST_ASSERT_TRUE(ring.overflow);
     TEST_ASSERT_EQUAL_INT((long long)1, ring.marked);
     TEST_ASSERT_EQUAL_INT((long long)0, ring.dropped);
+    TEST_ASSERT_EQUAL_INT((long long)1, ring.overflow_marks);
+    TEST_ASSERT_EQUAL_INT((long long)0, ring.overflow_drops);
+    /* The message stored next carries the mark, which settles it. */
+    put_frame(&ring, 0);
+    TEST_ASSERT_FALSE(ring.overflow);
+    TEST_ASSERT_EQUAL_INT((long long)0, ring.overflow_marks);
+    TEST_ASSERT_EQUAL_INT((long long)1, ring.marked);
     j2534_rx_close(&ring);
 }
 
-/* The count is for the drops since the host was last told: taking the report
- * returns it and starts the next overflow from zero. */
-TEST(the_drops_since_the_last_report_are_counted_and_the_report_clears_them) {
+/* The counts are for the losses since the host was last told: clearing the mark
+ * starts the next overflow from zero. */
+TEST(the_losses_since_the_last_report_are_counted_and_the_report_clears_them) {
     j2534_rx_ring_t ring;
 
     TEST_ASSERT_TRUE(j2534_rx_open(&ring, 256, 256));
@@ -159,10 +166,13 @@ TEST(the_drops_since_the_last_report_are_counted_and_the_report_clears_them) {
         put_frame(&ring, n);
     TEST_ASSERT_FALSE(j2534_rx_reserve(&ring, FRAME_BYTES));
     TEST_ASSERT_FALSE(j2534_rx_reserve(&ring, FRAME_BYTES));
+    j2534_rx_mark_lost(&ring);
     TEST_ASSERT_EQUAL_INT((long long)2, ring.overflow_drops);
-    TEST_ASSERT_EQUAL_INT((long long)2, j2534_rx_take_overflow(&ring));
+    TEST_ASSERT_EQUAL_INT((long long)1, ring.overflow_marks);
+    j2534_rx_clear_overflow(&ring);
     TEST_ASSERT_FALSE(ring.overflow);
     TEST_ASSERT_EQUAL_INT((long long)0, ring.overflow_drops);
+    TEST_ASSERT_EQUAL_INT((long long)0, ring.overflow_marks);
     TEST_ASSERT_FALSE(j2534_rx_reserve(&ring, FRAME_BYTES));
     TEST_ASSERT_EQUAL_INT((long long)1, ring.overflow_drops);
     TEST_ASSERT_EQUAL_INT((long long)3, ring.dropped);

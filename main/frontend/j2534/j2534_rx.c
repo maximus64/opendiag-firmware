@@ -51,20 +51,17 @@ void j2534_rx_close(j2534_rx_ring_t *ring) {
     memset(ring, 0, sizeof(*ring));
 }
 
+void j2534_rx_clear_overflow(j2534_rx_ring_t *ring) {
+    ring->overflow = false;
+    ring->overflow_drops = 0;
+    ring->overflow_marks = 0;
+}
+
 void j2534_rx_reset(j2534_rx_ring_t *ring) {
     ring->head = 0;
     ring->used = 0;
     ring->messages = 0;
-    ring->overflow = false;
-    ring->overflow_drops = 0;
-}
-
-uint32_t j2534_rx_take_overflow(j2534_rx_ring_t *ring) {
-    uint32_t lost = ring->overflow_drops;
-
-    ring->overflow = false;
-    ring->overflow_drops = 0;
-    return lost;
+    j2534_rx_clear_overflow(ring);
 }
 
 bool j2534_rx_reserve(j2534_rx_ring_t *ring, size_t total) {
@@ -102,8 +99,7 @@ void j2534_rx_commit(j2534_rx_ring_t *ring, size_t total) {
     ring->used += total;
     ring->messages++;
     ring->stored++;
-    ring->overflow = false;
-    ring->overflow_drops = 0;
+    j2534_rx_clear_overflow(ring);
     if (ring->used > ring->high_water_bytes)
         ring->high_water_bytes = ring->used;
     if (ring->messages > ring->high_water_messages)
@@ -129,5 +125,6 @@ void j2534_rx_consume(j2534_rx_ring_t *ring, size_t total) {
 
 void j2534_rx_mark_lost(j2534_rx_ring_t *ring) {
     ring->overflow = true;
+    ring->overflow_marks++;
     ring->marked++;
 }

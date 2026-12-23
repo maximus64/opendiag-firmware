@@ -794,6 +794,39 @@ TEST(receive_overflow_is_reported_after_preserving_queued_messages) {
     TEST_ASSERT_NOT_NULL(strstr(text, want));
     TEST_ASSERT_NOT_NULL(
         strstr(text, "messages dropped since the last report\n"));
+    TEST_ASSERT_NULL(strstr(text, "bus driver"));
+}
+/* Frames the bus driver lost never reached the ring, so the warning must not
+ * send the reader looking at the ring: it was not full and dropped nothing. */
+TEST(a_loss_in_the_bus_driver_is_not_reported_as_a_ring_overflow) {
+    char want[128];
+    const char *text;
+    uint32_t ch = connect_can(0);
+    const uint8_t data[8] = {0};
+
+    filter(ch, 1, 0, 0);
+    snprintf(want, sizeof(want),
+             "W (J2534) bus driver loss reported to host: channel %lu, 1 loss "
+             "events since the last report\n",
+             (unsigned long)ch);
+
+    /* Told by the mark on the next message stored. */
+    idf_stub_log_capture_start();
+    fake_can_stage_stale_status(0x100, 8, data, BUS_RX_BUFFER_OVERFLOW);
+    j2534_core_poll();
+    text = idf_stub_log_capture_stop();
+    TEST_ASSERT_EQUAL_STRING(want, text);
+    TEST_ASSERT_EQUAL_INT(0, read_message(ch));
+    TEST_ASSERT_EQUAL_INT(J2534_RX_OVERFLOW, res.message.rx_status);
+
+    /* Told by an empty read, once. */
+    idf_stub_log_capture_start();
+    fake_can_stage_stale_status(0x100, 0, data, BUS_RX_BUFFER_OVERFLOW);
+    j2534_core_poll();
+    TEST_ASSERT_EQUAL_INT(J2534_OVERFLOW, read_message(ch));
+    TEST_ASSERT_EQUAL_INT(J2534_EMPTY, read_message(ch));
+    text = idf_stub_log_capture_stop();
+    TEST_ASSERT_EQUAL_STRING(want, text);
 }
 TEST(bytebus_crc_is_removed_and_checksum_disabled_is_preserved) {
     command(opendiag_Request_connect_tag);
@@ -2549,9 +2582,102 @@ TEST(first_frame_and_its_flow_control_are_traced) {
              "status 0x00000002, 4 bytes: 00 00 07 e8 \n",
              (unsigned long)ch, (unsigned long)J2534_ISOTP);
     TEST_ASSERT_NOT_NULL(strstr(text, want));
-    TEST_ASSERT_NOT_NULL(strstr(text, "bus tx: channel "));
-    TEST_ASSERT_NOT_NULL(strstr(text, "id 7e0, "));
+    snprintf(want, sizeof(want),
+             "I (J2534) bus tx: channel %lu, handle 0, id 7e0, ",
+             (unsigned long)ch);
+    TEST_ASSERT_NOT_NULL(strstr(text, want));
     TEST_ASSERT_NOT_NULL(strstr(text, "bytes: 30 "));
+}
+
+static unsigned count_of(const char *text, const char *what) {
+    unsigned count = 0;
+
+    while ((text = strstr(text, what))) {
+        text += strlen(what);
+        count++;
+    }
+    return count;
+}
+
+/* Every CAN frame an ISO-TP message becomes carries the message's handle: the
+ * first frame, and the consecutive frames sent together as one train. */
+TEST(each_frame_of_a_segmented_message_is_traced_with_its_handle) {
+    char want[96];
+    const char *text;
+    uint32_t ch;
+
+    trace_set(TRACE_J2534, true);
+    idf_stub_log_capture_start();
+    ch = queue_segmented();
+    stage_flow_control(0, 0);
+    j2534_core_poll();
+    text = idf_stub_log_capture_stop();
+    trace_set(TRACE_J2534, false);
+
+    TEST_ASSERT_EQUAL_INT(6, fake_can_sent_count());
+    snprintf(want, sizeof(want),
+             "I (J2534) bus tx: channel %lu, handle 42, id 7e0, 8 bytes: ",
+             (unsigned long)ch);
+    TEST_ASSERT_EQUAL_INT(6, count_of(text, want));
+    TEST_ASSERT_EQUAL_INT(6, count_of(text, "bus tx"));
+}
+
+TEST(a_failed_isotp_frame_is_traced_with_its_handle) {
+    const uint8_t msg[] = {0, 0, 7, 0xe0, 0x09, 0x02};
+    char want[96];
+    const char *text;
+    uint32_t ch = logical(connect_can(0), false);
+
+    queue(ch, J2534_ISOTP, J2534_PAD, msg, sizeof(msg));
+    TEST_ASSERT_EQUAL_INT(0, call());
+    trace_set(TRACE_J2534, true);
+    idf_stub_log_capture_start();
+    fake_can_fail_next_send();
+    j2534_core_poll();
+    text = idf_stub_log_capture_stop();
+    trace_set(TRACE_J2534, false);
+
+    snprintf(want, sizeof(want),
+             "I (J2534) bus tx failed: channel %lu, handle 42, id 7e0, status ",
+             (unsigned long)ch);
+    TEST_ASSERT_NOT_NULL(strstr(text, want));
+}
+
+/* Clearing the queue lets the host queue again while the old frame is still in
+ * the driver. The old frame's line keeps the handle it was sent under. */
+TEST(a_cleared_frame_is_not_traced_with_the_next_messages_handle) {
+    char want[96];
+    const char *text;
+    uint32_t ch = connect_can(0);
+
+    fake_bus_tx_hold(true);
+    queue(ch, J2534_CAN, 0, (const uint8_t *)"\0\0\x07\xdf", 4);
+    TEST_ASSERT_EQUAL_INT(0, call());
+    j2534_core_poll();
+    command(opendiag_Request_ioctl_tag);
+    req.command.ioctl =
+        (opendiag_Ioctl){.target = ch, .id = BUS_IOCTL_CLEAR_TX_QUEUE};
+    TEST_ASSERT_EQUAL_INT(0, call());
+    queue(ch, J2534_CAN, 0, (const uint8_t *)"\0\0\x07\xe0", 4);
+    req.command.queue.message.handle = 43;
+    TEST_ASSERT_EQUAL_INT(0, call());
+
+    trace_set(TRACE_J2534, true);
+    idf_stub_log_capture_start();
+    fake_bus_tx_hold(false);
+    j2534_core_poll();
+    j2534_core_poll();
+    text = idf_stub_log_capture_stop();
+    trace_set(TRACE_J2534, false);
+
+    snprintf(want, sizeof(want),
+             "I (J2534) bus tx failed: channel %lu, handle 42, id 7df, status ",
+             (unsigned long)ch);
+    TEST_ASSERT_NOT_NULL(strstr(text, want));
+    snprintf(want, sizeof(want),
+             "I (J2534) bus tx: channel %lu, handle 43, id 7e0, ",
+             (unsigned long)ch);
+    TEST_ASSERT_NOT_NULL(strstr(text, want));
 }
 
 /* A frame that did not go out has no echo, so its failure line is the only
