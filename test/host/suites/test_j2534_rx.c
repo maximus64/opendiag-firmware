@@ -149,6 +149,26 @@ TEST(a_loss_reported_by_the_bus_is_marked_and_counted_apart_from_drops) {
     j2534_rx_close(&ring);
 }
 
+/* The count is for the drops since the host was last told: taking the report
+ * returns it and starts the next overflow from zero. */
+TEST(the_drops_since_the_last_report_are_counted_and_the_report_clears_them) {
+    j2534_rx_ring_t ring;
+
+    TEST_ASSERT_TRUE(j2534_rx_open(&ring, 256, 256));
+    for (uint32_t n = 0; n < 6; n++)
+        put_frame(&ring, n);
+    TEST_ASSERT_FALSE(j2534_rx_reserve(&ring, FRAME_BYTES));
+    TEST_ASSERT_FALSE(j2534_rx_reserve(&ring, FRAME_BYTES));
+    TEST_ASSERT_EQUAL_INT((long long)2, ring.overflow_drops);
+    TEST_ASSERT_EQUAL_INT((long long)2, j2534_rx_take_overflow(&ring));
+    TEST_ASSERT_FALSE(ring.overflow);
+    TEST_ASSERT_EQUAL_INT((long long)0, ring.overflow_drops);
+    TEST_ASSERT_FALSE(j2534_rx_reserve(&ring, FRAME_BYTES));
+    TEST_ASSERT_EQUAL_INT((long long)1, ring.overflow_drops);
+    TEST_ASSERT_EQUAL_INT((long long)3, ring.dropped);
+    j2534_rx_close(&ring);
+}
+
 TEST(reset_empties_the_ring_and_keeps_the_counters) {
     j2534_rx_ring_t ring;
 

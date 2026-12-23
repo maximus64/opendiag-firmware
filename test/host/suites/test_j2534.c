@@ -5,6 +5,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "bus.h"
 #include "fake_board.h"
@@ -19,6 +20,7 @@
 #include "pb_encode.h"
 #include "rx_config.h"
 #include "td_test.h"
+#include "utility.h"
 
 static opendiag_Request req;
 static opendiag_Response res;
@@ -34,7 +36,7 @@ static void command(unsigned tag) {
 static uint32_t call(void) {
     pb_ostream_t output = pb_ostream_from_buffer(encoded, sizeof(encoded));
     TEST_ASSERT_TRUE(pb_encode(&output, opendiag_Request_fields, &req));
-    size_t len = j2534_core_request(req.which_command - 1, encoded,
+    size_t len = j2534_core_request(req.which_command - 1, 0, encoded,
                                     output.bytes_written, reply);
     reply_len = len;
     pb_istream_t input = pb_istream_from_buffer(reply, len);
@@ -669,12 +671,12 @@ TEST(failed_close_retains_handle_for_retry) {
 }
 TEST(protobuf_rejects_truncation_and_wrong_command) {
     const uint8_t truncated[] = {0x22, 10, 1};
-    size_t n = j2534_core_request(3, truncated, sizeof(truncated), reply);
+    size_t n = j2534_core_request(3, 0, truncated, sizeof(truncated), reply);
     pb_istream_t in = pb_istream_from_buffer(reply, n);
     TEST_ASSERT_TRUE(pb_decode(&in, opendiag_Response_fields, &res));
     TEST_ASSERT_EQUAL_INT(J2534_MSG, res.status);
     const uint8_t open[] = {0x12, 0};
-    n = j2534_core_request(3, open, sizeof(open), reply);
+    n = j2534_core_request(3, 0, open, sizeof(open), reply);
     in = pb_istream_from_buffer(reply, n);
     TEST_ASSERT_TRUE(pb_decode(&in, opendiag_Response_fields, &res));
     TEST_ASSERT_EQUAL_INT(J2534_MSG, res.status);
@@ -765,9 +767,13 @@ TEST(clear_tx_cancels_queued_message) {
     TEST_ASSERT_EQUAL_INT(0, fake_can_sent_count());
 }
 TEST(receive_overflow_is_reported_after_preserving_queued_messages) {
+    char want[96];
+    const char *text;
     uint32_t ch = connect_can(0);
     filter(ch, 1, 0, 0);
     const uint8_t data[8] = {0};
+
+    idf_stub_log_capture_start();
     /* More frames than the CAN ring holds, 40 bytes each at the most. */
     for (unsigned i = 0; i < J2534_RX_CAN_RING_BYTES / 40 + 20; i++) {
         fake_can_stage_stale(0x100, 8, data);
@@ -779,7 +785,15 @@ TEST(receive_overflow_is_reported_after_preserving_queued_messages) {
     bool saw_overflow = false;
     while (read_message(ch) == J2534_OK)
         saw_overflow |= !!(res.message.rx_status & J2534_RX_OVERFLOW);
+    text = idf_stub_log_capture_stop();
     TEST_ASSERT_TRUE(saw_overflow);
+    /* One line for each report to the host, with the channel and the count. */
+    snprintf(want, sizeof(want),
+             "W (J2534) receive ring overflow reported to host: channel %lu, ",
+             (unsigned long)ch);
+    TEST_ASSERT_NOT_NULL(strstr(text, want));
+    TEST_ASSERT_NOT_NULL(
+        strstr(text, "messages dropped since the last report\n"));
 }
 TEST(bytebus_crc_is_removed_and_checksum_disabled_is_preserved) {
     command(opendiag_Request_connect_tag);
@@ -1050,6 +1064,25 @@ TEST(startup_recovers_after_partial_binary_frame_timeout) {
     command(opendiag_Request_capabilities_tag);
     TEST_ASSERT_EQUAL_INT(0, wire_call());
     TEST_ASSERT_TRUE(res.has_capabilities);
+}
+
+/* The discard after the idle gap is a warning, so it prints whether or not the
+ * trace is on. The gap is measured when the next byte arrives. */
+TEST(a_partial_frame_discarded_after_idle_is_reported) {
+    uint8_t partial[212];
+    const uint8_t data[192] = {0};
+    const char *text;
+
+    frame(partial, 0, 0, 0, data, sizeof(data));
+    idf_stub_log_capture_start();
+    j2534_frontend.feed(partial, 17);
+    fake_clock_advance_ms(2100);
+    j2534_frontend.feed(partial, 1);
+    text = idf_stub_log_capture_stop();
+
+    TEST_ASSERT_NOT_NULL(strstr(
+        text, "W (J2534_WIRE) frame discarded after 2100 ms without input: 17 "
+              "bytes\n"));
 }
 
 TEST(wire_fragmentation_does_not_execute_until_final_fragment) {
@@ -1717,7 +1750,7 @@ TEST(
 static bool request_is_held(void) {
     pb_ostream_t output = pb_ostream_from_buffer(encoded, sizeof(encoded));
     TEST_ASSERT_TRUE(pb_encode(&output, opendiag_Request_fields, &req));
-    size_t len = j2534_core_request(req.which_command - 1, encoded,
+    size_t len = j2534_core_request(req.which_command - 1, 0, encoded,
                                     output.bytes_written, reply);
     if (len == J2534_CORE_HELD)
         return true;
@@ -2420,4 +2453,145 @@ TEST(rxstat_reports_each_channels_granted_ring_and_counters) {
     TEST_ASSERT_NOT_NULL(strstr(text, want));
     TEST_ASSERT_NOT_NULL(strstr(text, "high water: 400 bytes, 10 messages"));
     TEST_ASSERT_NOT_NULL(strstr(text, "stored: 10, dropped (ring full): 0"));
+}
+
+/* The trace copies each line to the console while it is on. Turning it on
+ * changes what is printed, never what the host gets back. */
+TEST(the_j2534_trace_lines_follow_queued_sent_and_held_traffic) {
+    char want[160];
+    const char *text;
+    uint32_t ch = connect_can(0);
+
+    trace_set(TRACE_J2534, true);
+    idf_stub_log_capture_start();
+    queue(ch, J2534_CAN, 0, (const uint8_t *)"\0\0\x07\xdf\x01\x02", 6);
+    TEST_ASSERT_EQUAL_INT(0, call());
+    j2534_core_poll();
+    TEST_ASSERT_EQUAL_INT(0, read_message(ch));
+    TEST_ASSERT_EQUAL_INT(J2534_TX_SUCCESS, res.message.rx_status);
+    read_waiting(ch, 100);
+    TEST_ASSERT_TRUE(request_is_held());
+    fake_clock_advance_ms(100);
+    TEST_ASSERT_TRUE(poll_held());
+    TEST_ASSERT_EQUAL_INT(J2534_EMPTY, res.status);
+    text = idf_stub_log_capture_stop();
+    trace_set(TRACE_J2534, false);
+
+    snprintf(want, sizeof(want),
+             "I (J2534) queued: channel %lu, handle 42, protocol %lu, status "
+             "0x00000000, 6 bytes: 00 00 07 df 01 02 \n",
+             (unsigned long)ch, (unsigned long)J2534_CAN);
+    TEST_ASSERT_NOT_NULL(strstr(text, want));
+    snprintf(want, sizeof(want),
+             "I (J2534) bus tx: channel %lu, handle 42, id 7df, 2 bytes: 01 02 "
+             "\n",
+             (unsigned long)ch);
+    TEST_ASSERT_NOT_NULL(strstr(text, want));
+    snprintf(want, sizeof(want),
+             "I (J2534) transmit confirmed: channel %lu, handle 42, protocol "
+             "%lu, status 0x00000008, 0 bytes: \n",
+             (unsigned long)ch, (unsigned long)J2534_CAN);
+    TEST_ASSERT_NOT_NULL(strstr(text, want));
+    TEST_ASSERT_NOT_NULL(strstr(text, "request seq 0 op "));
+    TEST_ASSERT_NOT_NULL(strstr(text, "held up to 100 ms\n"));
+    TEST_ASSERT_NOT_NULL(strstr(text, "held request seq 0 timed out: status "));
+}
+
+TEST(the_j2534_trace_prints_nothing_while_it_is_off) {
+    uint32_t ch = connect_can(0);
+
+    idf_stub_log_capture_start();
+    queue(ch, J2534_CAN, 0, (const uint8_t *)"\0\0\x07\xdf\x01\x02", 6);
+    TEST_ASSERT_EQUAL_INT(0, call());
+    j2534_core_poll();
+    TEST_ASSERT_EQUAL_INT(0, read_message(ch));
+    TEST_ASSERT_EQUAL_STRING("", idf_stub_log_capture_stop());
+}
+
+/* A frame the channel's filter drops is still in the bus record, with its
+ * identifier printed at its own width: three digits, or eight when extended. */
+TEST(bus_frames_are_traced_before_the_channel_filter_drops_them) {
+    const uint8_t data[] = {3, 0x41, 0x0c, 0x55, 0, 0, 0, 0};
+    const char *text;
+    uint32_t p = connect_can(0);
+
+    trace_set(TRACE_J2534, true);
+    idf_stub_log_capture_start();
+    fake_can_stage_stale(0x7e8, 8, data);
+    fake_can_stage_stale(CAN_EFF_FLAG | 0x18daf110, 8, data);
+    j2534_core_poll();
+    text = idf_stub_log_capture_stop();
+    trace_set(TRACE_J2534, false);
+
+    TEST_ASSERT_NOT_NULL(strstr(text, "I (J2534) bus rx: channel "));
+    TEST_ASSERT_NOT_NULL(
+        strstr(text, "id 7e8, 8 bytes: 03 41 0c 55 00 00 00 00 \n"));
+    TEST_ASSERT_NOT_NULL(
+        strstr(text, "id 18daf110, 8 bytes: 03 41 0c 55 00 00 00 00 \n"));
+    TEST_ASSERT_EQUAL_INT(J2534_EMPTY, read_message(p));
+}
+
+TEST(first_frame_and_its_flow_control_are_traced) {
+    char want[160];
+    const char *text;
+    uint32_t ch = logical(connect_can(0), false);
+    const uint8_t first[] = {0x10, 10, 1, 2, 3, 4, 5, 6};
+
+    trace_set(TRACE_J2534, true);
+    idf_stub_log_capture_start();
+    fake_can_stage_stale(0x7e8, 8, first);
+    j2534_core_poll();
+    text = idf_stub_log_capture_stop();
+    trace_set(TRACE_J2534, false);
+
+    snprintf(want, sizeof(want),
+             "I (J2534) first frame: channel %lu, handle 0, protocol %lu, "
+             "status 0x00000002, 4 bytes: 00 00 07 e8 \n",
+             (unsigned long)ch, (unsigned long)J2534_ISOTP);
+    TEST_ASSERT_NOT_NULL(strstr(text, want));
+    TEST_ASSERT_NOT_NULL(strstr(text, "bus tx: channel "));
+    TEST_ASSERT_NOT_NULL(strstr(text, "id 7e0, "));
+    TEST_ASSERT_NOT_NULL(strstr(text, "bytes: 30 "));
+}
+
+/* A frame that did not go out has no echo, so its failure line is the only
+ * record, with the status the bus gave. */
+TEST(failed_send_is_traced_with_its_status) {
+    char want[160];
+    const char *text;
+    uint32_t ch = connect_can(0);
+
+    queue(ch, J2534_CAN, 0, (const uint8_t *)"\0\0\x07\xdf", 4);
+    TEST_ASSERT_EQUAL_INT(0, call());
+    trace_set(TRACE_J2534, true);
+    idf_stub_log_capture_start();
+    fake_can_fail_next_send();
+    j2534_core_poll();
+    text = idf_stub_log_capture_stop();
+    trace_set(TRACE_J2534, false);
+
+    snprintf(want, sizeof(want),
+             "I (J2534) bus tx failed: channel %lu, handle 42, id 7df, status ",
+             (unsigned long)ch);
+    TEST_ASSERT_NOT_NULL(strstr(text, want));
+    snprintf(want, sizeof(want),
+             "I (J2534) transmit failed: channel %lu, handle 42, protocol %lu, "
+             "status 0x00000200, 0 bytes: \n",
+             (unsigned long)ch, (unsigned long)J2534_CAN);
+    TEST_ASSERT_NOT_NULL(strstr(text, want));
+}
+
+/* The wire sequence the host sent is on the core's lines, so the console can be
+ * matched to the driver's log. */
+TEST(trace_lines_carry_the_wire_sequence_of_the_request) {
+    const char *text;
+
+    trace_set(TRACE_J2534, true);
+    idf_stub_log_capture_start();
+    command(opendiag_Request_capabilities_tag);
+    TEST_ASSERT_EQUAL_INT(0, wire_call());
+    text = idf_stub_log_capture_stop();
+    trace_set(TRACE_J2534, false);
+
+    TEST_ASSERT_NOT_NULL(strstr(text, "I (J2534) request seq 77 op "));
 }

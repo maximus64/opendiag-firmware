@@ -286,25 +286,16 @@ enum elm327_protocol {
 static int elm327_set_protocol(elm327_ctx_t *e, int proto);
 static void elm327_uart_flush(elm327_ctx_t *e);
 
-/*
- * Request/reply trace on the console, so a phone app's session over BLE can be
- * recorded from the USB console. Off at boot ("elmtrace on" turns it on), and
- * main.c turns it off when the console terminal closes so printing never
- * stalls on a host that stopped reading. Read-only: it only copies bytes.
- */
-static volatile bool trace_on;
-
-void elm327_trace_set(bool on) { trace_on = on; }
-bool elm327_trace_get(void) { return trace_on; }
-
 /** One line per call: '>' request from the client, '<' reply. CR shows as
- * '|', other control bytes as '.', long replies are split. */
+ * '|', other control bytes as '.', long replies are split. The trace is the
+ * console trace in utility.h: on by `trace elm327 on`. Read-only: it only
+ * copies bytes. */
 static void elm327_trace(char dir, const void *data, size_t len) {
     const uint8_t *p = data;
     char line[121];
     size_t n = 0;
 
-    if (!trace_on)
+    if (!trace_get(TRACE_ELM327))
         return;
     for (size_t i = 0; i < len; i++) {
         uint8_t c = p[i];

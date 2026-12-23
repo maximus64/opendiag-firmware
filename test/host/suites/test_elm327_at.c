@@ -7,6 +7,7 @@
  * characters and all, because that is the contract scan tools depend on.
  */
 
+#include "esp_log.h"
 #include "elm327_harness.h"
 
 static const vif_frontend_t passthru_test_frontend = {.name = "j2534"};
@@ -56,11 +57,38 @@ TEST(echo_is_on_by_default) {
 }
 
 TEST(trace_copies_without_changing_what_the_client_sees) {
-    elm327_trace_set(true);
-    TEST_ASSERT_TRUE(elm327_trace_get());
+    const char *text;
+
+    trace_set(TRACE_ELM327, true);
+    TEST_ASSERT_TRUE(trace_get(TRACE_ELM327));
+    idf_stub_log_capture_start();
     TEST_ASSERT_EQUAL_STRING("ATI\r" ELM_ID "\r" ELM_PROMPT, elm_ask("ATI\r"));
-    elm327_trace_set(false);
-    TEST_ASSERT_FALSE(elm327_trace_get());
+    text = idf_stub_log_capture_stop();
+    trace_set(TRACE_ELM327, false);
+    TEST_ASSERT_FALSE(trace_get(TRACE_ELM327));
+    TEST_ASSERT_NOT_NULL(strstr(text, "I (ELMTRC) > ATI\n"));
+}
+
+/* The trace prints whether or not a console is reading, and stays on, so a
+ * capture started in one console session is still running in the next. */
+TEST(trace_prints_without_a_console_and_survives_until_switched_off) {
+    const char *text;
+
+    trace_set(TRACE_ELM327, true);
+    idf_stub_log_capture_start();
+    elm_ask("ATI\r");
+    text = idf_stub_log_capture_stop();
+    TEST_ASSERT_NOT_NULL(strstr(text, "I (ELMTRC) > ATI\n"));
+    TEST_ASSERT_TRUE(trace_get(TRACE_ELM327));
+    trace_set(TRACE_ELM327, false);
+    TEST_ASSERT_FALSE(trace_get(TRACE_ELM327));
+}
+
+TEST(trace_off_prints_nothing) {
+    trace_set(TRACE_ELM327, false);
+    idf_stub_log_capture_start();
+    elm_ask("ATI\r");
+    TEST_ASSERT_NULL(strstr(idf_stub_log_capture_stop(), "ELMTRC"));
 }
 
 TEST(echo_off_suppresses_the_command) {

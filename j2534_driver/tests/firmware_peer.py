@@ -26,7 +26,7 @@ class Firmware:
             "contract_stage_response": (c.c_int, [c.c_uint, c.c_void_p, c.c_size_t]),
             "contract_sent_count": (c.c_int, [c.c_uint]),
             "contract_sent": (c.c_int, [c.c_uint, c.c_uint, c.c_void_p, c.c_size_t]),
-            "j2534_core_request": (c.c_size_t, [c.c_uint8, c.c_void_p, c.c_size_t, c.c_void_p]),
+            "j2534_core_request": (c.c_size_t, [c.c_uint8, c.c_uint32, c.c_void_p, c.c_size_t, c.c_void_p]),
             "j2534_core_take_held": (c.c_bool, [c.c_void_p, c.POINTER(c.c_size_t)]),
             "j2534_core_next_wake": (c.c_bool, [c.POINTER(c.c_uint32)]),
             "esp_timer_get_time": (c.c_int64, []),
@@ -55,7 +55,8 @@ class Firmware:
         with self.lock:
             if self.auto_poll:
                 self.core.j2534_core_poll()
-            size = self.core.j2534_core_request(field.number - 1, data, len(data), output)
+            # No wire sequence here: the sequence is only a trace label, so 0.
+            size = self.core.j2534_core_request(field.number - 1, 0, data, len(data), output)
             if size == HELD:
                 size = self._answer_held(output)
             elif self.auto_poll:

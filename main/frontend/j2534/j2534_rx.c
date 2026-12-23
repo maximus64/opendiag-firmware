@@ -56,12 +56,22 @@ void j2534_rx_reset(j2534_rx_ring_t *ring) {
     ring->used = 0;
     ring->messages = 0;
     ring->overflow = false;
+    ring->overflow_drops = 0;
+}
+
+uint32_t j2534_rx_take_overflow(j2534_rx_ring_t *ring) {
+    uint32_t lost = ring->overflow_drops;
+
+    ring->overflow = false;
+    ring->overflow_drops = 0;
+    return lost;
 }
 
 bool j2534_rx_reserve(j2534_rx_ring_t *ring, size_t total) {
     if (total <= ring->size - ring->used)
         return true;
     ring->overflow = true;
+    ring->overflow_drops++;
     ring->dropped++;
     return false;
 }
@@ -93,6 +103,7 @@ void j2534_rx_commit(j2534_rx_ring_t *ring, size_t total) {
     ring->messages++;
     ring->stored++;
     ring->overflow = false;
+    ring->overflow_drops = 0;
     if (ring->used > ring->high_water_bytes)
         ring->high_water_bytes = ring->used;
     if (ring->messages > ring->high_water_messages)

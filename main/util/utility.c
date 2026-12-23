@@ -1,7 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
+#include "utility.h"
 #include <ctype.h>
 #include <stdio.h>
 #include "esp_timer.h"
+
+static volatile bool trace_flag[TRACE_COUNT];
+
+void trace_set(trace_t trace, bool on) { trace_flag[trace] = on; }
+
+bool trace_get(trace_t trace) { return trace_flag[trace]; }
 
 void hexdump(const void *data, size_t size) {
     const unsigned char *byte_data = (const unsigned char *)data;

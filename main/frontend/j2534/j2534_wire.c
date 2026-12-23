@@ -4,6 +4,7 @@
 #include "esp_timer.h"
 #include "j2534.h"
 
+#define TAG "J2534_WIRE"
 #define WIRE_MAGIC "J253"
 #define WIRE_MAGIC_SIZE 4u
 #define WIRE_VERSION 1u
@@ -128,8 +129,16 @@ static void process_frame(void) {
     uint32_t sequence = j2534_u32(frame + WIRE_SEQUENCE_OFFSET);
     uint8_t operation = frame[WIRE_OPERATION_OFFSET];
 
-    if (j2534_u32(frame + WIRE_HEADER_SIZE + len) != frame_crc(frame, len))
+    /* A frame with a bad CRC is dropped without a reply, so the host waits for
+     * a timeout. The log line is the only trace of why. */
+    uint32_t received_crc = j2534_u32(frame + WIRE_HEADER_SIZE + len);
+    uint32_t expected_crc = frame_crc(frame, len);
+    if (received_crc != expected_crc) {
+        ESP_LOGW(TAG,
+                 "frame dropped: CRC 0x%08lx, expected 0x%08lx, payload %u",
+                 (unsigned long)received_crc, (unsigned long)expected_crc, len);
         return;
+    }
 
     if (flags == WIRE_FETCH) {
         if (!len && wire.response_ready && sequence == wire.sequence &&
@@ -180,8 +189,9 @@ static void process_frame(void) {
     }
 
     wire.assembling_request = false;
-    size_t response_len = j2534_core_request(wire.operation, wire.request,
-                                             wire.request_len, wire.response);
+    size_t response_len =
+        j2534_core_request(wire.operation, wire.sequence, wire.request,
+                           wire.request_len, wire.response);
     if (response_len == J2534_CORE_HELD) {
         wire.held = true;
         return;
@@ -194,7 +204,22 @@ static void process_frame(void) {
 static void feed(const uint8_t *data, size_t len) {
     uint32_t current_us = (uint32_t)esp_timer_get_time();
 
+    /* Input is checked for the gap only when the next byte arrives, so a
+     * discard is reported here, after the idle time has passed. */
     if ((uint32_t)(current_us - wire.last_input_us) > WIRE_TIMEOUT_US) {
+        unsigned long idle_ms =
+            (unsigned long)((uint32_t)(current_us - wire.last_input_us) /
+                            1000u);
+
+        if (wire.assembling_request)
+            ESP_LOGW(TAG,
+                     "request discarded after %lu ms without input: %u "
+                     "bytes received",
+                     idle_ms, (unsigned)wire.request_len);
+        if (wire.frame_used)
+            ESP_LOGW(TAG,
+                     "frame discarded after %lu ms without input: %u bytes",
+                     idle_ms, (unsigned)wire.frame_used);
         wire.frame_used = 0;
         wire.assembling_request = false;
     }
@@ -218,6 +243,8 @@ static void feed(const uint8_t *data, size_t len) {
         payload_len = get_le16(wire.frame + WIRE_LENGTH_OFFSET);
         if (wire.frame[WIRE_VERSION_OFFSET] != WIRE_VERSION ||
             payload_len > J2534_FRAGMENT_MAX) {
+            ESP_LOGW(TAG, "frame header dropped: version %u, payload %u",
+                     wire.frame[WIRE_VERSION_OFFSET], payload_len);
             wire.frame_used = 0;
             continue;
         }
