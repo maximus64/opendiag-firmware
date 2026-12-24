@@ -1,5 +1,5 @@
-# ESP-IDF v6.1, pinned to the published linux/amd64 image.
-FROM espressif/idf:v6.1@sha256:f81b6e077e6af93c312181cd7d4e7936cfbafc5c7f77cbacba8fdd34994f218a
+# ESP-IDF v6.1.1, pinned to the published linux/amd64 image.
+FROM espressif/idf:v6.1.1@sha256:e5b767c64fdfdf427aa14cc7aaa15d24caf2f22c78241c5a3ed18150cfa7f05c
 
 WORKDIR /project
 COPY . .
