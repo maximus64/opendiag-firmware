@@ -150,9 +150,9 @@ Bits 5 to 1 are not used here.
 | :--- | :--- | :--- |
 | `C0, C1` | send Confirmation off, or on | |
 | `CAF0, CAF1` | Automatic Formatting off, or on |  ✅ |
-| `CEA` | CAN Extended Addressing off | |
-| `CEA hh` | use CAN Extended Address hh | |
-| `CER hh` | set CAN Extended Rx address to hh | |
+| `CEA` | CAN Extended Addressing off, and the receive address back to F1 | ✅ |
+| `CEA hh` | use CAN Extended Address hh: sent as the first byte of every CAN frame, and only replies that carry the receive address (CER) in front are accepted | ✅ |
+| `CER hh` | set CAN Extended Rx address to hh (default F1, the tester address) | ✅ |
 | `CF hhh` | set the ID Filter to hhh | ✅ |
 | `CF hhhhhhhh` | set the ID Filter to hhhhhhhh | ✅ |
 | `CFC0, CFC1` | Flow Controls off, or on | |
@@ -174,6 +174,11 @@ Bits 5 to 1 are not used here.
 | `PB xx yy` | Protocol B options and baud rate | |
 | `RTR` | send an RTR message | |
 | `V0, V1` | use of Variable DLC off, or on | |
+
+Extended addressing (`CEA hh`, `CER hh`) follows ELM327DSL v2.3 p.14-15 and p.64. Two details are not
+settled by the datasheet and have not been checked against a captured session: whether automatic
+formatting (CAF1) hides the address byte on receive, and how the address byte appears with headers on
+(AT H1). The current code hides it under CAF1 and shows it with headers on.
 
 ### J1939 CAN Specific Commands (protocols A to C)
 

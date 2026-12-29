@@ -195,7 +195,20 @@ typedef struct {
     bool can_filter;
     uint32_t cf_id;
     uint32_t cf_mask;
+
+    /**
+     * AT CEA hh and AT CER hh (ELM327DSL p.14-15). Extended addressing puts an
+     * address byte in front of every CAN frame. cea_addr is the one sent, and
+     * cer_addr is the one a reply must carry: the tester address, F1, unless
+     * AT CER changed it.
+     */
+    bool cea;
+    uint8_t cea_addr;
+    uint8_t cer_addr;
 } elm327_settings_t;
+
+/** The tester address (p.15): the first byte of a reply under AT CEA by default. */
+#define ELM327_CEA_DEFAULT_RX 0xF1u
 
 /* Timing evidence belongs to one exchange until the next command. */
 typedef struct {
@@ -337,6 +350,9 @@ static void elm327_kline_reconcile(elm327_ctx_t *e);
 static void elm327_kline_apply_wakeup(elm327_ctx_t *e);
 
 static bool elm327_at_extra_command(elm327_ctx_t *e, const char *cmd);
+static unsigned elm327_can_addr_len(const elm327_ctx_t *e);
+static bool elm327_can_addr_ok(const elm327_ctx_t *e, const uint8_t *data,
+                               unsigned dlc);
 
 static size_t elm327_uart_read_bytes(elm327_ctx_t *e, uint8_t *buffer,
                                      size_t len, TickType_t ticks_to_wait) {
@@ -476,6 +492,11 @@ static void elm327_load_defaults(elm327_ctx_t *e) {
     e->settings.wakeup_ms = 0x92u * 20u;
     e->settings.wakeup_len = 0;
     elm327_clear_can_filter(&e->settings);
+    /* AT D, AT Z and AT WS all come through here, so extended addressing ends
+     * with them, as p.14 says for AT D and AT Z. */
+    e->settings.cea = false;
+    e->settings.cea_addr = 0;
+    e->settings.cer_addr = ELM327_CEA_DEFAULT_RX;
     /* A defaults restore is the one moment a programmable parameter changes
      * (ELM327DSL p.71, "D" type), so the stored values come into force here. */
     elm327_pp_restore_defaults();
@@ -1542,6 +1563,21 @@ static void elm327_print_can_frame(elm327_ctx_t *e, uint32_t id, uint8_t dlc,
         dlc = 8;
     }
 
+    /* AT CEA: the first byte is the address, not part of the frame (p.14), so
+     * the formatted view drops it with the header. The raw view keeps it.
+     *
+     * Not verified against hardware. The v2.3 datasheet is silent on whether
+     * CAF1 hides the CEA byte: p.14 says only that it removes PCI and unused
+     * bytes. One older datasheet copy says CAF1 "will create this byte for you
+     * when sending, and remove it for you when receiving" (search result,
+     * copy and revision unknown), which supports hiding it. PR #7 hides it too.
+     * A logged session would settle it. */
+    if (e->settings.can_auto_format && !e->settings.show_header && dlc >= 1 &&
+        e->settings.cea) {
+        data++;
+        dlc--;
+    }
+
     if (e->settings.can_auto_format && !e->settings.show_header && dlc >= 1) {
         type = data[0] >> 4;
 
@@ -1845,6 +1881,25 @@ static bool elm327_can_reply_id_ok(const elm327_ctx_t *e, uint32_t id) {
     return (id & CAN_EFF_MASK & 0x03FFFF00u) == 0x00DAF100u;
 }
 
+/** @brief Bytes in front of the frame that AT CEA puts there: one, or none. */
+static unsigned elm327_can_addr_len(const elm327_ctx_t *e) {
+    return e->settings.cea ? 1u : 0u;
+}
+
+/**
+ * @brief AT CEA's second filter (p.14): a reply passes only when its first
+ *        byte is the receive address, on top of the identifier test.
+ *
+ * With AT CEA off there is no address byte to test, so every frame passes.
+ */
+static bool elm327_can_addr_ok(const elm327_ctx_t *e, const uint8_t *data,
+                               unsigned dlc) {
+    if (!e->settings.cea) {
+        return true;
+    }
+    return dlc >= 1 && data[0] == e->settings.cer_addr;
+}
+
 /**
  * @brief Where a flow control frame for @p reply_id has to be addressed.
  *
@@ -1930,8 +1985,10 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
         tx_frame.id |= CAN_EFF_FLAG;
     }
 
+    unsigned a = elm327_can_addr_len(e);
+
     if (e->settings.can_auto_format) {
-        if (len > sizeof(tx_frame.data) - 1) {
+        if (len > sizeof(tx_frame.data) - 1 - a) {
             ESP_LOGE(TAG, "%u bytes do not fit a formatted frame; try AT CAF0",
                      (unsigned)len);
             return ELM327_XFER_FAILED;
@@ -1940,19 +1997,26 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
         isotp_config_t config = isotp_config_default(tx_frame.id, tx_frame.id);
         config.functional = multicast;
         config.pad = e->settings.current_protocol != ELM327_PROTO_CAN_SAE_J1939;
+        config.extended_address = e->settings.cea;
+        config.tx_address = e->settings.cea_addr;
         isotp_tx_t transport;
         if (isotp_tx_init(&transport, &config) < 0 ||
             isotp_tx_start(&transport, frame, len, 0) < 0 ||
             isotp_tx_next(&transport, &tx_frame, 0) != ISOTP_FRAME)
             return ELM327_XFER_FAILED;
     } else {
-        if (len > sizeof(tx_frame.data)) {
+        if (len > sizeof(tx_frame.data) - a) {
             ESP_LOGE(TAG, "%u bytes do not fit a CAN frame", (unsigned)len);
             return ELM327_XFER_FAILED;
         }
 
-        memcpy(&tx_frame.data[0], frame, len);
-        tx_frame.dlc = len;
+        /* p.14: the hh value is the first data byte of all CAN messages sent,
+         * with formatting off as well as on. */
+        if (a) {
+            tx_frame.data[0] = e->settings.cea_addr;
+        }
+        memcpy(&tx_frame.data[a], frame, len);
+        tx_frame.dlc = len + a;
     }
 
     /*
@@ -2018,6 +2082,8 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
         ret = can_frame_recv(&rx, ticks ? ticks : 1);
         if (ret || !rx.dlc || rx.dlc > 8 || !elm327_can_reply_id_ok(e, rx.id))
             continue;
+        if (!elm327_can_addr_ok(e, rx.data, rx.dlc))
+            continue;
         now = (uint32_t)Timer_elapsed_ms(&since_request) * 1000u;
 
         if (!multicast && !e->settings.can_filter &&
@@ -2047,6 +2113,9 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
             isotp_config_t config = isotp_config_default(
                 elm327_can_fc_tx_id(e, rx.id, tx_frame.id, multicast), rx.id);
             config.rx_mask = address_mask;
+            config.extended_address = e->settings.cea;
+            config.tx_address = e->settings.cea_addr;
+            config.rx_address = e->settings.cer_addr;
             isotp_rx_init(stream, &config, NULL, ISOTP_MAX_PAYLOAD);
         }
         isotp_segment_t segment;
@@ -2071,7 +2140,7 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
         uint8_t display_dlc = rx.dlc;
         if (e->settings.can_auto_format && !e->settings.show_header &&
             !segment.started)
-            display_dlc = 1 + segment.length;
+            display_dlc = elm327_can_addr_len(e) + 1 + segment.length;
         elm327_print_can_frame(e, rx.id, display_dlc, rx.data);
         uint32_t latency_ms = (uint32_t)Timer_elapsed_ms(&since_request);
         bool pending = segment.started && segment.complete &&
@@ -2265,7 +2334,7 @@ static elm327_reply_kind_t elm327_late_reply_kind(const elm327_ctx_t *e,
 
     if (elm327_bus(e) == VIF_BUS_CAN) {
         /* ponytail: no late-reply learning under AT CEA or a raw format. */
-        if (!e->settings.can_auto_format || len > 8 ||
+        if (!e->settings.can_auto_format || e->settings.cea || len > 8 ||
             !elm327_can_reply_id_ok(e, msg->id))
             return ELM327_REPLY_NONE;
         uint32_t mask = elm327_can_is_11bit(e)
@@ -3257,6 +3326,27 @@ static bool elm327_at_extra_command(elm327_ctx_t *e, const char *cmd) {
                 s->cf_id = 0;
             s->can_filter = true;
             s->cf_mask = id;
+        }
+    } else if (strcmp(cmd, "CEA") == 0) {
+        /* p.14: AT CEA turns the feature off and restores the receive address. */
+        s->cea = false;
+        s->cer_addr = ELM327_CEA_DEFAULT_RX;
+    } else if (strncmp(cmd, "CEA", 3) == 0) {
+        uint8_t addr;
+
+        if (at_parse_byte(&cmd[3], &addr)) {
+            reply = bad;
+        } else {
+            s->cea = true;
+            s->cea_addr = addr;
+        }
+    } else if (strncmp(cmd, "CER", 3) == 0) {
+        uint8_t addr;
+
+        if (at_parse_byte(&cmd[3], &addr)) {
+            reply = bad;
+        } else {
+            s->cer_addr = addr;
         }
     } else if (strncmp(cmd, "PP", 2) == 0) {
         if (elm327_pp_command(&cmd[2]) != 0) {
