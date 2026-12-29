@@ -45,12 +45,26 @@ so.
 
 | CMD | Description | Supported |
 | :--- | :--- | :--- |
-| `PP xx OFF` | disable Prog Parameter xx | |
-| `PP FF OFF` | all Prog Parameters disabled | |
-| `PP xx ON` | enable Prog Parameter xx | |
-| `PP FF ON` | all Prog Parameters enabled | |
-| `PP xx SV yy` | for PP xx, Set the Value to yy | |
-| `PPS` | print a PP Summary | |
+| `PP 28 SV yy` | set PP 28 (CAN filter while searching) to yy. Takes effect at the next `AT D`, `AT Z`, `AT WS` or power-on | ✅ |
+| `PP 28 ON` | enable PP 28. Takes effect at the next `AT D`, `AT Z`, `AT WS` or power-on | ✅ |
+| `PP 28 OFF` | disable PP 28, so the built-in default (`FF`) applies | ✅ |
+| `PP FF OFF` | all Prog Parameters disabled; PP 28 goes back to its default and stays off after power-off | ✅ |
+| `PP xx OFF` / `PP xx ON` / `PP xx SV yy` | any other Prog Parameter | not yet (`?`) |
+| `PP FF ON`, `PPS` | all Prog Parameters enabled; PP summary | not yet (`?`) |
+
+PP 28 is stored in non-volatile storage, so it survives power-off. Its value is written in two steps,
+as the datasheet requires (p. 71): `SV` sets the pending value, and `ON` makes it stored and enabled.
+A write that cannot be stored is refused with `?`, and the previous value stays in force.
+
+PP 28 is the CAN filter that applies only while a search is running (p. 74-76). Its bits are:
+
+| Bit | Meaning when set (default) | Meaning when clear |
+| :--- | :--- | :--- |
+| 7 | send a 500 kbit/s protocol only when the bus carries 500 kbit/s | send it even if the bus carries another rate |
+| 6 | send a 250 kbit/s protocol only when the bus carries 250 kbit/s | send it even if the bus carries another rate |
+| 0 | send on a bus that is quiet | do not send on a quiet bus |
+
+Bits 5 to 1 are not used here.
 
 ### Voltage Reading Commands
 

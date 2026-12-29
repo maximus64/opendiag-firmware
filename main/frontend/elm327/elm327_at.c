@@ -14,6 +14,8 @@
 #include "board_features.h"
 #include "can_xfer.h"
 #include "common.h"
+#include "elm327_can_signal.h"
+#include "elm327_pp.h"
 #include "isotp.h"
 #include "j1850_pwm.h"
 #include "j1850_vpw.h"
@@ -261,6 +263,17 @@ typedef struct {
      * speaks, not to watch four of them fail.
      */
     bool in_search;
+
+    /**
+     * What the bus on pins 6 and 14 carries, classified once per search.
+     *
+     * The datasheet only measures while a search is running, and stops once a
+     * protocol answers (p.65), because the measurement is slow. The bus does
+     * not change within one search, so a single classification serves every
+     * attempt in it. Cleared when a search starts.
+     */
+    elm327_can_signal_t can_signal;
+    bool can_signal_known;
 } elm327_ctx_t;
 
 static elm327_ctx_t g_elm327;
@@ -463,6 +476,9 @@ static void elm327_load_defaults(elm327_ctx_t *e) {
     e->settings.wakeup_ms = 0x92u * 20u;
     e->settings.wakeup_len = 0;
     elm327_clear_can_filter(&e->settings);
+    /* A defaults restore is the one moment a programmable parameter changes
+     * (ELM327DSL p.71, "D" type), so the stored values come into force here. */
+    elm327_pp_restore_defaults();
 }
 
 /**
@@ -2871,10 +2887,137 @@ static int elm327_kline_xfer(elm327_ctx_t *e, const uint8_t *frame, size_t len,
     return elm327_bus_xfer(e, frame, len, num_frame, KLINE_FRAME_CAP, false, 0);
 }
 
+/**
+ * How long a classification listens to a bus. The datasheet gives no window.
+ * A CAN bus with traffic on it sends frames every few milliseconds, so this
+ * almost always hears one, and the search pays it once, not once a protocol.
+ */
+#define ELM327_CAN_SIGNAL_WINDOW_MS 150
+#define ELM327_CAN_SIGNAL_POLL_MS 10
+#define ELM327_CAN_RATE_500K 500000u
+#define ELM327_CAN_RATE_250K 250000u
+
+/**
+ * @brief Listen on the CAN pins at @p bitrate for one window, driving nothing.
+ *
+ * Listen-only does not acknowledge or transmit, so nothing the listener does
+ * can disturb the bus it is measuring.
+ *
+ * @param frames Out: valid frames received in the window.
+ * @param errors Out, or NULL: bus errors counted in the window.
+ * @return 0, or ELM327_BUS_FAILED when the bus would not open to listen.
+ */
+static int elm327_can_listen(uint32_t bitrate, uint32_t *frames,
+                             uint32_t *errors) {
+    vif_bus_cfg_t cfg = {.bitrate = bitrate, .listen_only = true};
+    bus_stats_t before, after;
+    bus_msg_t msg;
+    uint8_t buf[8];
+    Timer timer;
+
+    if (vif_bus_stats(VIF_BUS_CAN, &before) != 0) {
+        return ELM327_BUS_FAILED;
+    }
+    if (vif_bus_open(VIF_OWNER_LINK, VIF_BUS_CAN, &cfg) != ESP_OK) {
+        return ELM327_BUS_FAILED;
+    }
+
+    *frames = 0;
+    bus_msg_init(&msg, buf, sizeof(buf));
+    Timer_start(&timer, ELM327_CAN_SIGNAL_WINDOW_MS);
+    while (!Timer_is_expired(&timer)) {
+        int rc = vif_bus_recv(VIF_OWNER_LINK, VIF_BUS_CAN, &msg,
+                              pdMS_TO_TICKS(ELM327_CAN_SIGNAL_POLL_MS));
+        if (rc >= 0 && !(msg.status & BUS_RX_LINK_DOWN)) {
+            (*frames)++;
+        }
+    }
+
+    vif_bus_stats(VIF_BUS_CAN, &after);
+    vif_bus_close(VIF_OWNER_LINK, VIF_BUS_CAN);
+
+    if (errors) {
+        *errors = after.rx_bus_error - before.rx_bus_error;
+    }
+    return 0;
+}
+
+/**
+ * @brief Classify what the bus on pins 6 and 14 carries (ELM327DSL p.65).
+ *
+ * One reading, as p.65 makes it: the signal is measured once, and the send
+ * logic runs on that measurement. The datasheet's classes are 500 kbit/s, 250
+ * kbit/s, "not 250 or 500 kbps" and "input is quiet", and this is those four.
+ *
+ * What the datasheet does not give is how long to listen. The 150 ms window
+ * (ELM327_CAN_SIGNAL_WINDOW_MS) is this firmware's choice, not the chip's. The
+ * order is also ours, not the datasheet's: 500 kbit/s is tried first because it
+ * is the common OBD-II rate (Linux can327 driver doc, "500000 bit/s is a common
+ * rate for OBD-II diagnostics"). Errors with no frame at 500 send the reading
+ * on to 250 kbit/s.
+ *
+ * A reading that a moment's noise gets wrong refuses that search, and the next
+ * request reads the bus again. That is the datasheet's single-reading behaviour,
+ * and it is the false-positive concern the review of PR #6 (2026-11-11) raised.
+ *
+ * @return 0, or ELM327_BUS_FAILED when the bus could not be listened to.
+ */
+static int elm327_can_classify(elm327_can_signal_t *out) {
+    uint32_t frames = 0;
+    uint32_t errors = 0;
+
+    if (elm327_can_listen(ELM327_CAN_RATE_500K, &frames, &errors) != 0) {
+        return ELM327_BUS_FAILED;
+    }
+    if (frames) {
+        *out = ELM327_CAN_SIGNAL_500K;
+        return 0;
+    }
+    if (!errors) {
+        *out = ELM327_CAN_SIGNAL_QUIET;
+        return 0;
+    }
+
+    if (elm327_can_listen(ELM327_CAN_RATE_250K, &frames, NULL) != 0) {
+        return ELM327_BUS_FAILED;
+    }
+    *out = frames ? ELM327_CAN_SIGNAL_250K : ELM327_CAN_SIGNAL_OTHER;
+    return 0;
+}
+
+/**
+ * @brief Whether a search may transmit on this protocol's CAN bus (p.65).
+ *
+ * The check is part of searching. p.65: "This logic is only used while
+ * searching for a valid protocol." A protocol the client chose with AT SP is
+ * sent as asked, so it is not checked here. A bus that cannot be listened to
+ * is refused, as one that will not answer would be.
+ */
+static bool elm327_search_may_send(elm327_ctx_t *e, uint8_t proto) {
+    vif_bus_cfg_t cfg = {0};
+
+    if (!e->in_search ||
+        elm327_bus_for_protocol(proto, &cfg, NULL) != VIF_BUS_CAN) {
+        return true;
+    }
+    if (!e->can_signal_known) {
+        if (elm327_can_classify(&e->can_signal) != 0) {
+            return false;
+        }
+        e->can_signal_known = true;
+    }
+
+    return elm327_can_signal_send_ok(e->can_signal, cfg.bitrate,
+                                     elm327_pp28_active());
+}
+
 /** @brief Run one protocol's transfer, whichever kind of bus it is. */
 static int elm327_try_protocol(elm327_ctx_t *e, uint8_t proto,
                                const uint8_t *frame, size_t len,
                                int num_frame) {
+    if (!elm327_search_may_send(e, proto)) {
+        return ELM327_XFER_FAILED;
+    }
     if (elm327_set_protocol(e, proto) != 0) {
         return ELM327_XFER_FAILED;
     }
@@ -2988,6 +3131,7 @@ static int elm327_search_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
     int ret = ELM327_XFER_NO_DATA;
 
     e->in_search = true;
+    e->can_signal_known = false;
 
     if (first != ELM327_PROTO_AUTO) {
         ret = elm327_search_attempt(e, first, &prev, frame, len, num_frame);
@@ -3113,6 +3257,10 @@ static bool elm327_at_extra_command(elm327_ctx_t *e, const char *cmd) {
                 s->cf_id = 0;
             s->can_filter = true;
             s->cf_mask = id;
+        }
+    } else if (strncmp(cmd, "PP", 2) == 0) {
+        if (elm327_pp_command(&cmd[2]) != 0) {
+            reply = bad;
         }
     } else {
         return false;
@@ -3328,7 +3476,11 @@ static bool elm327_fe_start(void) {
      * every claim on the way in, so there is no bus here to inherit and
      * nothing to reconcile: the first request selects a protocol and opens
      * one.
+     *
+     * The programmable parameters are not settings in this sense: they were
+     * stored in NVS, and they come back here, before the defaults are applied.
      */
+    elm327_pp_load();
     elm327_load_defaults(e);
 
     return true;

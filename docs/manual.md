@@ -266,6 +266,16 @@ Automatic search tries CAN first (500k before 250k), then K-Line, then J1850. Se
 by hand skips the search and connects faster. `AT SS` switches to the SAE J1978 order, which
 starts with J1850.
 
+Before a search first sends on CAN, the adapter listens to pins 6 and 14 for a moment without
+transmitting (ELM327DSL p. 65). The adapter takes one reading, as the datasheet does, and a search
+sends only as that reading allows. If the bus carries 500 kbit/s frames, only the 500k protocols are
+sent on it; 250 kbit/s frames, only the 250k ones; a quiet bus is sent on, unless PP 28 says
+otherwise; and a bus with errors but no frames at either rate is treated as something else, which
+no CAN protocol is sent on by default. `AT PP 28` controls this check
+(see [at_commands.md](at_commands.md)). The check runs only during a search: a protocol named with
+`AT SP` is sent as asked. A search that refuses to send on CAN reports `UNABLE TO CONNECT` if no
+other bus answers.
+
 The full list of supported AT commands is in [at_commands.md](at_commands.md).
 
 ### OpenDIAG extensions

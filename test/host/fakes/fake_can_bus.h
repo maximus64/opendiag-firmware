@@ -92,3 +92,33 @@ const struct can_frame *fake_can_sent(int idx);
 
 void fake_can_fail_confirmed_send(void);
 void fake_can_abort_confirmed_send(void);
+
+/* --- The signal on pins 6 and 14 (ELM327 search, ELM327DSL p.65) --- */
+
+/**
+ * @brief Put a signal on the bus: valid frames at @p bitrate, and errors at any
+ *        other rate.
+ *
+ * Each open at @p bitrate receives @p frames frames at once. Each open at any
+ * other rate counts @p errors bus errors. A @p bitrate of zero is a quiet bus,
+ * which is the default after fake_can_reset().
+ */
+void fake_can_set_signal(uint32_t bitrate, int frames, uint32_t errors);
+
+/**
+ * @brief Override what open number @p idx sees, instead of the signal.
+ *
+ * Lets a test make one listening window disagree with the others, which is what
+ * a transient looks like. Counted from the first open after fake_can_reset().
+ */
+void fake_can_script_open(int idx, uint32_t bitrate, int frames,
+                          uint32_t errors);
+
+/** How many times the driver has been opened, listen-only or not. */
+int fake_can_open_count(void);
+
+/** Bit rate of open number @p idx, or 0 when there was no such open. */
+uint32_t fake_can_open_bitrate(int idx);
+
+/** Whether open number @p idx asked for listen-only. */
+bool fake_can_open_listen(int idx);

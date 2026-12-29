@@ -39,6 +39,7 @@
 #include "fake_can_bus.h"
 #include "fake_clock.h"
 #include "fake_led.h"
+#include "fake_nvs.h"
 #include "fake_port.h"
 
 #include "elm327_at.c"
@@ -179,6 +180,11 @@ void td_setup(void) {
     uint8_t drain[64];
 
     elm_harness_init_once();
+
+    /* Power on with an empty NVS, so no case inherits a stored programmable
+     * parameter from the one before it. */
+    fake_nvs_reset();
+    elm327_pp_load();
 
     /* Return the settings to power-on defaults before clearing the fakes, so
      * any bus teardown this triggers is not mistaken for the test's own. */

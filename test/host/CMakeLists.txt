@@ -102,12 +102,15 @@ set_target_properties(td_framework td_fakes bus_tx_control
 
 set(ELM327_FW
     ${FW_DIR}/frontend/isotp.c
+    ${FW_DIR}/frontend/elm327/elm327_can_signal.c
+    ${FW_DIR}/frontend/elm327/elm327_pp.c
     ${FW_DIR}/transport/comm_iface.c
     ${FW_DIR}/bus/kline/kline_codec.c
     ${FW_DIR}/bus/bus.c
     ${FW_DIR}/util/timer.c
     ${FW_DIR}/util/utility.c
     ${FW_DIR}/vif/vif.c
+    fakes/fake_nvs.c
 )
 
 set(SUITES
@@ -117,6 +120,8 @@ set(SUITES
     test_elm327_can
     test_elm327_bytebus
     test_elm327_search
+    test_elm327_canguard
+    test_elm327_can_signal
     test_comm_iface
     test_vif
     test_vif_link
@@ -158,6 +163,8 @@ set(test_bus_params_FW    ${FW_DIR}/bus/bus.c)
 set(test_elm327_can_FW     ${ELM327_FW})
 set(test_elm327_bytebus_FW ${ELM327_FW})
 set(test_elm327_search_FW  ${ELM327_FW})
+set(test_elm327_canguard_FW ${ELM327_FW})
+set(test_elm327_can_signal_FW ${FW_DIR}/frontend/elm327/elm327_can_signal.c)
 set(test_comm_iface_FW     "")
 set(test_button_FW         "")
 set(test_ble_pair_policy_FW "")

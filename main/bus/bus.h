@@ -372,6 +372,9 @@ typedef struct {
     uint32_t rx_frame_err; /* Bad stop bit or symbol: usually the wrong rate. */
     uint32_t rx_suppressed; /* Answers to our own periodic messages. */
     uint32_t rx_duplicate;  /* Retransmissions collapsed into one. */
+    /* CAN: error events the controller reported, of any kind. The ELM327
+     * search reads it to tell a bus at another rate from a quiet one. */
+    uint32_t rx_bus_error;
 
     uint32_t tx_msgs;
     uint32_t tx_bytes;

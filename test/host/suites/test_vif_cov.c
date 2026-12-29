@@ -1716,11 +1716,14 @@ TEST(stats_are_refused_for_an_unknown_bus_or_a_null_destination) {
     TEST_ASSERT_EQUAL_INT(BUS_ERR_BAD_ARG, vif_bus_reset_stats(VIF_BUS_NONE));
 }
 
-TEST(a_bus_without_stats_ops_reports_unsupported) {
+TEST(a_can_bus_reads_its_errors_but_cannot_reset_them) {
+    /* The CAN driver reports its error count to the ELM327 search, so its
+     * stats are readable. The fake has no reset, so that stays unsupported. */
     bus_stats_t stats;
 
-    TEST_ASSERT_EQUAL_INT(BUS_ERR_UNSUPPORTED,
-                          vif_bus_stats(VIF_BUS_CAN, &stats));
+    memset(&stats, 0xFF, sizeof(stats));
+    TEST_ASSERT_EQUAL_INT(0, vif_bus_stats(VIF_BUS_CAN, &stats));
+    TEST_ASSERT_EQUAL_INT(0, (int)stats.rx_bus_error);
     TEST_ASSERT_EQUAL_INT(BUS_ERR_UNSUPPORTED,
                           vif_bus_reset_stats(VIF_BUS_CAN));
 }

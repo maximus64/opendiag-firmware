@@ -18,6 +18,10 @@
  * regressions are about. */
 #define MAX_FRAMES 128
 
+/* Opens a test can make before it must look at the history; more are counted
+ * but not recorded. */
+#define MAX_OPENS 32
+
 typedef struct {
     struct can_frame frame;
     uint32_t delay_ms;
@@ -44,6 +48,22 @@ static struct {
     uint32_t tx_end_lag_us; /* How long before the send returns a frame ends. */
     bool overflow_next; /* next received frame reports BUS_RX_BUFFER_OVERFLOW */
     uint32_t rx_status; /* status staged with the frame just received */
+
+    uint32_t signal_bps; /* rate the signal is at; 0 for a quiet bus */
+    int signal_frames;   /* frames an open at that rate receives */
+    uint32_t signal_errors; /* errors an open at any other rate counts */
+    uint32_t bus_errors;    /* what get_stats reports */
+    int open_count;
+    uint32_t open_bps[MAX_OPENS];
+    bool open_listen[MAX_OPENS];
+
+    /* Open number n behaves as script[n] when set, instead of the signal. */
+    struct {
+        bool set;
+        uint32_t bps;
+        int frames;
+        uint32_t errors;
+    } script[MAX_OPENS];
 
     staged_t live[MAX_FRAMES]; /* Readable now */
     int live_head, live_count;
@@ -275,13 +295,78 @@ int can_receive(struct can_frame *frame, TickType_t ticks_to_wait) {
  * the fake exactly as it reaches the driver.
  * ------------------------------------------------------------------ */
 
+void fake_can_set_signal(uint32_t bitrate, int frames, uint32_t errors) {
+    g.signal_bps = bitrate;
+    g.signal_frames = frames;
+    g.signal_errors = errors;
+}
+
+void fake_can_script_open(int idx, uint32_t bitrate, int frames,
+                          uint32_t errors) {
+    if (idx >= 0 && idx < MAX_OPENS) {
+        g.script[idx].set = true;
+        g.script[idx].bps = bitrate;
+        g.script[idx].frames = frames;
+        g.script[idx].errors = errors;
+    }
+}
+
+int fake_can_open_count(void) { return g.open_count; }
+
+uint32_t fake_can_open_bitrate(int idx) {
+    return idx >= 0 && idx < g.open_count && idx < MAX_OPENS ? g.open_bps[idx]
+                                                              : 0;
+}
+
+bool fake_can_open_listen(int idx) {
+    return idx >= 0 && idx < g.open_count && idx < MAX_OPENS
+               ? g.open_listen[idx]
+               : false;
+}
+
+/* What the wires carry is there whether or not this node is listening: frames
+ * at the signal's rate, and errors at any other. A rate of zero is no signal
+ * at any rate, so it adds errors wherever the bus is opened. */
+static void carry_signal(uint32_t bps, int frames, uint32_t errors,
+                         uint32_t bitrate) {
+    if (bitrate == bps) {
+        for (int i = 0; i < frames; i++) {
+            fake_can_stage_stale(0x7E8, 0, NULL);
+        }
+    } else {
+        g.bus_errors += errors;
+    }
+}
+
 static esp_err_t can_ops_open(const bus_cfg_t *cfg) {
+    int idx;
+
     if (!cfg || cfg->bitrate == 0) {
         return ESP_ERR_INVALID_ARG;
     }
 
+    idx = g.open_count;
+    if (idx < MAX_OPENS) {
+        g.open_bps[idx] = cfg->bitrate;
+        g.open_listen[idx] = cfg->listen_only;
+    }
+    g.open_count++;
+
+    if (idx < MAX_OPENS && g.script[idx].set) {
+        carry_signal(g.script[idx].bps, g.script[idx].frames,
+                     g.script[idx].errors, cfg->bitrate);
+    } else {
+        carry_signal(g.signal_bps, g.signal_frames, g.signal_errors,
+                     cfg->bitrate);
+    }
+
     g.listen_only = cfg->listen_only;
     return can_bus_setup((int)cfg->bitrate);
+}
+
+static void can_ops_get_stats(bus_stats_t *out) {
+    memset(out, 0, sizeof(*out));
+    out->rx_bus_error = g.bus_errors;
 }
 
 static esp_err_t can_ops_close(void) { return can_bus_teardown(); }
@@ -384,5 +469,6 @@ const bus_ops_t can_bus_ops = {
     .send_controlled = can_ops_controlled,
     .send_train = can_ops_train,
     .recv = can_ops_recv,
+    .get_stats = can_ops_get_stats,
     .listener = &listener,
 };
