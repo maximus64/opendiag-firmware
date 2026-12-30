@@ -418,13 +418,23 @@ Supported bit rates:
 
 | Command | Rate |
 | --- | --- |
+| `S0` | 10 kbit/s |
+| `S1` | 20 kbit/s |
 | `S2` | 50 kbit/s |
+| `S3` | 100 kbit/s |
 | `S4` | 125 kbit/s |
 | `S5` | 250 kbit/s |
 | `S6` | 500 kbit/s |
+| `S7` | 800 kbit/s |
 | `S8` | 1 Mbit/s |
 
-The adapter refuses other rates rather than substituting a nearby one.
+For a rate the table lacks, send `s` followed by the two SJA1000 timing registers as four hex digits
+(BTR0 then BTR1, for a 16 MHz clock), as CANUSB tools do. The adapter runs the rate the registers describe
+when it is within 0.5% of one of the rates in the table, which is how 83.3 kbit/s (500 kbit/s divided by 6)
+and 33.3 kbit/s are reached. It refuses any other rate rather than running a nearby one.
+
+Rates beyond the OBD-II set (10k, 20k, 33.3k, 83.3k, 95.2k, 100k and 800k) are not yet checked on a
+vehicle bus; the bench check is outstanding.
 
 ### Listen-only
 

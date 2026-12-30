@@ -145,12 +145,44 @@ TEST(the_default_bit_rate_is_five_hundred_kilobit) {
     TEST_ASSERT_EQUAL_INT(500000, fake_can_last_baud());
 }
 
-TEST(a_bit_rate_the_driver_cannot_produce_is_refused) {
-    /* S7 is 800 kbit/s, which the TWAI timing tables here do not carry.
-     * Accepting it would run a vehicle bus at the wrong speed. */
-    TEST_ASSERT_EQUAL_STRING(SLCAN_NACK, slcan_ask("S7\r"));
+TEST(a_bit_rate_outside_the_table_is_refused) {
+    /* Accepting it would run a vehicle bus at the wrong speed. */
+    TEST_ASSERT_EQUAL_STRING(SLCAN_NACK, slcan_ask("S9\r"));
 
     slcan_open();
+    TEST_ASSERT_EQUAL_INT(500000, fake_can_last_baud());
+}
+
+TEST(the_whole_lawicel_table_is_offered) {
+    static const struct {
+        const char *cmd;
+        int rate;
+    } table[] = {{"S0\r", 10000},
+                 {"S1\r", 20000},
+                 {"S3\r", 100000},
+                 {"S7\r", 800000}};
+
+    slcan_open();
+    for (unsigned i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+        TEST_ASSERT_EQUAL_STRING(SLCAN_ACK, slcan_ask(table[i].cmd));
+        TEST_ASSERT_EQUAL_INT(table[i].rate, fake_can_last_baud());
+    }
+}
+
+TEST(sja1000_registers_run_at_the_rate_they_name) {
+    /* 16 MHz / (2 * 8 * 12) is 83.3 kbit/s: BRP 8, 12 time quanta. */
+    slcan_open();
+
+    TEST_ASSERT_EQUAL_STRING(SLCAN_ACK, slcan_ask("s0736\r"));
+    TEST_ASSERT_EQUAL_INT(83333, fake_can_last_baud());
+}
+
+TEST(sja1000_registers_naming_no_offered_rate_are_refused) {
+    slcan_open();
+
+    /* 16 MHz / (2 * 1 * 3) is 2.67 Mbit/s, which is not offered. */
+    TEST_ASSERT_EQUAL_STRING(SLCAN_NACK, slcan_ask("s0000\r"));
+    TEST_ASSERT_EQUAL_STRING(SLCAN_NACK, slcan_ask("s07\r"));
     TEST_ASSERT_EQUAL_INT(500000, fake_can_last_baud());
 }
 

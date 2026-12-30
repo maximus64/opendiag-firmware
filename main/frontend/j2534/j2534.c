@@ -1173,7 +1173,9 @@ static uint32_t connect_channel(const opendiag_Connect *req) {
         pin1 = 6;
         pin2 = 14;
         allowed = J2534_29BIT | J2534_CAN_BOTH | J2534_CONNECT_LISTEN_ONLY;
-        if (!can_rate_supported(rate))
+        /* Stored and reported as the rate the bus runs at, not as asked. */
+        rate = can_bitrate_canonical(rate);
+        if (rate == 0)
             return J2534_BAUD;
 
         break;
@@ -1441,10 +1443,13 @@ static uint32_t configure_logical(channel_t *channel, bool set, uint32_t param,
  * and then the client has to disconnect.
  */
 static uint32_t retime_can(channel_t *channel, uint32_t rate) {
+    /* Compare and store the rate the bus runs at, so asking for 83334 when the
+     * bus is at 83333 is not a retime. */
+    rate = can_bitrate_canonical(rate);
+    if (rate == 0)
+        return J2534_VALUE;
     if (rate == channel->rate)
         return J2534_OK;
-    if (!can_rate_supported(rate))
-        return J2534_VALUE;
     for (unsigned i = 0; i < CHANNELS; i++)
         if (channels[i].parent == channel->id)
             return J2534_CONFLICT;
