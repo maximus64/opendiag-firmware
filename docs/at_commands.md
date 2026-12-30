@@ -155,7 +155,7 @@ Bits 5 to 1 are not used here.
 | `CER hh` | set CAN Extended Rx address to hh (default F1, the tester address) | ✅ |
 | `CF hhh` | set the ID Filter to hhh | ✅ |
 | `CF hhhhhhhh` | set the ID Filter to hhhhhhhh | ✅ |
-| `CFC0, CFC1` | Flow Controls off, or on | |
+| `CFC0, CFC1` | Flow Controls off, or on | ✅ |
 | `CM hhh` | set the ID Mask to hhh | ✅ |
 | `CM hhhhhhhh` | set the ID Mask to hhhhhhhh | ✅ |
 | `CP hh` | set CAN Priority to hh (29 bit) | |
@@ -167,10 +167,10 @@ Bits 5 to 1 are not used here.
 | `CTM1` | set Timer Multiplier to 1 | |
 | `CTM5` | set Timer Multiplier to 5 | |
 | `D0, D1` | display of the DLC off, or on | ✅ |
-| `FC SM h` | Flow Control, Set the Mode to h | |
-| `FC SH hhh` | FC, Set the Header to hhh | |
-| `FC SH hhhhhhhh` | Set the Header to hhhhhhhh | |
-| `FC SD [1 - 5 bytes]` | FC, Set Data to [...] | |
+| `FC SM h` | Flow Control, Set the Mode to h (modes 0, 1 and 2; modes 8, 9 and A are refused with `?`) | ✅ |
+| `FC SH hhh` | FC, Set the Header to hhh | ✅ |
+| `FC SH hhhhhhhh` | Set the Header to hhhhhhhh | ✅ |
+| `FC SD [1 - 5 bytes]` | FC, Set Data to [...] | ✅ |
 | `PB xx yy` | Protocol B options and baud rate | |
 | `RTR` | send an RTR message | |
 | `V0, V1` | use of Variable DLC off, or on | |
@@ -179,6 +179,16 @@ Extended addressing (`CEA hh`, `CER hh`) follows ELM327DSL v2.3 p.14-15 and p.64
 settled by the datasheet and have not been checked against a captured session: whether automatic
 formatting (CAF1) hides the address byte on receive, and how the address byte appears with headers on
 (AT H1). The current code hides it under CAF1 and shows it with headers on.
+
+Flow control (`CFC`, `FC SM/SH/SD`) follows p.14 and pp.62-63. The datasheet does not say what
+`CFC0` displays for a first frame that gets no flow control reply. This adapter shows that frame and
+stops waiting for the rest of the message, which is our choice and not checked against a capture.
+The bytes set by `FC SD` are sent as given, with no check on their content. p.63 defines the mode 1 and 2
+reply as the custom message, so a reply such as `FC SD 00 11 22` goes out unchanged, and a malformed
+flow control frame reaches the ECU as typed. Anyone using modes 1 and 2 on a vehicle is responsible for
+the bytes they send. Modes 8, 9 and A (firmware 2.3) send a reply after every received message, not only
+a first frame, and are refused until that is implemented. PP 25, the default for `CFC`, is not read: the default is
+CFC1, as p.14 states.
 
 ### J1939 CAN Specific Commands (protocols A to C)
 

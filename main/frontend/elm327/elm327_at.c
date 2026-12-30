@@ -97,6 +97,9 @@ typedef enum {
     ELM327_IFR_ON,      /**< AT IFR2 / IFR6: acknowledge regardless. */
 } elm327_ifr_mode_t;
 
+/** Most data bytes a user flow-control reply can carry (p.62: "1-5 bytes"). */
+#define ELM327_FC_DATA_MAX 5u
+
 /** The AT-settable knobs. Reset to defaults whenever the front-end starts. */
 typedef struct {
     int timeout;
@@ -205,6 +208,21 @@ typedef struct {
     bool cea;
     uint8_t cea_addr;
     uint8_t cer_addr;
+
+    /**
+     * AT CFC and AT FC SM/SH/SD (ELM327DSL p.14, pp.62-63). CFC0 stops the
+     * automatic flow control reply to a first frame, and is on by default.
+     * fc_mode 0 lets the adapter build that reply. Modes 1 and 2 send the
+     * bytes in fc_data instead; mode 1 also takes its ID from fc_header. A
+     * user reply needs its data set first, and mode 1 its header too (p.62).
+     */
+    bool cfc;
+    uint8_t fc_mode;
+    bool fc_header_set;
+    bool fc_header_ext;
+    uint32_t fc_header;
+    uint8_t fc_len;
+    uint8_t fc_data[ELM327_FC_DATA_MAX];
 } elm327_settings_t;
 
 /** The tester address (p.15): the first byte of a reply under AT CEA by default. */
@@ -497,6 +515,13 @@ static void elm327_load_defaults(elm327_ctx_t *e) {
     e->settings.cea = false;
     e->settings.cea_addr = 0;
     e->settings.cer_addr = ELM327_CEA_DEFAULT_RX;
+    /* p.14: CFC1 is the default. p.18: AT D restores the custom flow control
+     * header and data, so a mode set by the user goes back to 0 with them. */
+    e->settings.cfc = true;
+    e->settings.fc_mode = 0;
+    e->settings.fc_header_set = false;
+    e->settings.fc_header_ext = false;
+    e->settings.fc_len = 0;
     /* A defaults restore is the one moment a programmable parameter changes
      * (ELM327DSL p.71, "D" type), so the stored values come into force here. */
     elm327_pp_restore_defaults();
@@ -586,22 +611,29 @@ static int at_set_programing_voltage(elm327_ctx_t *e, const char *arg) {
     return 0;
 }
 
+/**
+ * @brief Parse exactly @p n bytes of hex digits; ELM327_AT_BAD_ARG if the
+ *        argument is any other length or holds a non-hex digit.
+ */
+static int at_parse_bytes(const char *arg, size_t n, uint8_t *out) {
+    if (strlen(arg) != 2 * n) {
+        return ELM327_AT_BAD_ARG;
+    }
+
+    for (size_t i = 0; i < n; i++) {
+        int8_t hi = hex_char_to_int(arg[2 * i]);
+        int8_t lo = hex_char_to_int(arg[2 * i + 1]);
+        if (hi < 0 || lo < 0) {
+            return ELM327_AT_BAD_ARG;
+        }
+        out[i] = (uint8_t)(hi << 4 | lo);
+    }
+    return 0;
+}
+
 /** @brief Parse a two digit hex argument; ELM327_AT_BAD_ARG if not one. */
 static int at_parse_byte(const char *arg, uint8_t *out) {
-    int8_t hi, lo;
-
-    if (strlen(arg) != 2) {
-        return ELM327_AT_BAD_ARG;
-    }
-
-    hi = hex_char_to_int(arg[0]);
-    lo = hex_char_to_int(arg[1]);
-    if (hi < 0 || lo < 0) {
-        return ELM327_AT_BAD_ARG;
-    }
-
-    *out = (uint8_t)(hi << 4 | lo);
-    return 0;
+    return at_parse_bytes(arg, 1, out);
 }
 
 static int at_set_header(elm327_ctx_t *e, const char *arg) {
@@ -1923,6 +1955,34 @@ static uint32_t elm327_can_flow_control_id(const elm327_ctx_t *e,
 }
 
 /**
+ * @brief AT FC SM 1 and 2 (p.62-63): the reply to a first frame is the user's
+ *        bytes, not the adapter's.
+ *
+ * Mode 1 takes its ID from AT FC SH. Mode 2 keeps the ID the first frame gave,
+ * and so does mode 0, which is why this runs only for the two user modes. The
+ * bytes are the whole payload: the p.63 example "7E8 00 11 22" sends 00 11 22
+ * as the data. Under CEA the address byte goes first, as on every other CEA
+ * send. The rest of the frame is filled with the stream's padding value, so a
+ * short reply is padded the way the adapter's own reply would be.
+ */
+static void elm327_fc_user_reply(const elm327_ctx_t *e,
+                                 const isotp_rx_t *stream,
+                                 struct can_frame *fc) {
+    const elm327_settings_t *s = &e->settings;
+    unsigned a = elm327_can_addr_len(e);
+    unsigned n = s->fc_len;
+
+    if (s->fc_mode == 1)
+        fc->id = s->fc_header | (s->fc_header_ext ? CAN_EFF_FLAG : 0);
+    if (a)
+        fc->data[0] = s->cea_addr;
+    memcpy(&fc->data[a], s->fc_data, n);
+    memset(&fc->data[a + n], stream->config.pad_value,
+           sizeof(fc->data) - a - n);
+    fc->dlc = stream->config.pad ? 8 : a + n;
+}
+
+/**
  * @name Results of a bus transfer
  *
  * What the *_xfer functions, `elm327_try_protocol` and the protocol search
@@ -2128,14 +2188,27 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
             elm327_send_string(e, "?\r");
 
         struct can_frame fc;
-        int fc_result = isotp_rx_flow_control(stream, &fc, now);
+        int fc_result = e->settings.cfc
+                            ? isotp_rx_flow_control(stream, &fc, now)
+                            : ISOTP_IGNORED;
         if (fc_result < 0)
             goto fail;
         if (fc_result == ISOTP_FRAME) {
+            if (e->settings.fc_mode == 1 || e->settings.fc_mode == 2)
+                elm327_fc_user_reply(e, stream, &fc);
             int sent = can_frame_send_confirmed(&fc);
             now = (uint32_t)Timer_elapsed_ms(&since_request) * 1000u;
             if (isotp_rx_confirm(stream, sent == 0, now) < 0)
                 goto fail;
+        } else if (!e->settings.cfc && segment.started && !segment.complete) {
+            /* p.14 says CFC0 turns off the automatic flow control reply, and
+             * nothing else is said. Without that reply, ISO 15765-2 has the
+             * ECU give up on its own timer, so the rest of the message is not
+             * expected. We show the first frame and drop the stream rather
+             * than hold the request open for that timeout. Both the display
+             * and the drop are our choice: the datasheet does not say what
+             * CFC0 shows. */
+            stream->state = ISOTP_RX_IDLE;
         }
         uint8_t display_dlc = rx.dlc;
         if (e->settings.can_auto_format && !e->settings.show_header &&
@@ -3307,6 +3380,53 @@ static bool elm327_at_extra_command(elm327_ctx_t *e, const char *cmd) {
             s->can_filter = true;
             s->cf_id = id;
             s->cf_mask = mask;
+        }
+    } else if (strncmp(cmd, "CFC", 3) == 0) {
+        /* Checked before CF, which would otherwise take CFC as a filter. p.14:
+         * CFC0 stops the automatic flow control reply, and CFC1 restores it. */
+        if ((cmd[3] != '0' && cmd[3] != '1') || cmd[4] != '\0') {
+            reply = bad;
+        } else {
+            s->cfc = cmd[3] == '1';
+        }
+    } else if (strncmp(cmd, "FCSM", 4) == 0) {
+        /* pp.62-63. Modes 8, 9 and A (firmware 2.3) send after every message,
+         * not only a first frame, and this front-end does not do that yet, so
+         * they are refused rather than taken as mode 0. Mode 1 needs the header
+         * and the data set first, and mode 2 the data (p.62, p.63). */
+        uint8_t mode = cmd[4] - '0';
+        if (cmd[4] < '0' || cmd[4] > '2' || cmd[5] != '\0') {
+            reply = bad;
+        } else if ((mode == 1 && !(s->fc_header_set && s->fc_len)) ||
+                   (mode == 2 && !s->fc_len)) {
+            reply = bad;
+        } else {
+            s->fc_mode = mode;
+        }
+    } else if (strncmp(cmd, "FCSH", 4) == 0) {
+        /* p.63: three digits give an 11 bit ID and eight a 29 bit one. The
+         * top bit of three (or top three of eight) is cut, not refused, as for
+         * CF. */
+        if (at_parse_can_id(&cmd[4], false, &id, NULL)) {
+            reply = bad;
+        } else {
+            s->fc_header = id;
+            s->fc_header_ext = strlen(&cmd[4]) == 8;
+            s->fc_header_set = true;
+        }
+    } else if (strncmp(cmd, "FCSD", 4) == 0) {
+        /* p.62: one to five data bytes. Spaces are stripped before dispatch, so
+         * "FC SD 00 11 22" arrives here as FCSD001122. The bytes are not
+         * checked for content: p.63 sends them as the custom reply, and the
+         * docs say so. */
+        size_t digits = strlen(&cmd[4]);
+        uint8_t data[ELM327_FC_DATA_MAX];
+        if (digits == 0 || digits % 2 != 0 || digits / 2 > ELM327_FC_DATA_MAX ||
+            at_parse_bytes(&cmd[4], digits / 2, data)) {
+            reply = bad;
+        } else {
+            memcpy(s->fc_data, data, digits / 2);
+            s->fc_len = (uint8_t)(digits / 2);
         }
     } else if (strncmp(cmd, "CF", 2) == 0) {
         if (at_parse_can_id(&cmd[2], false, &id, NULL)) {

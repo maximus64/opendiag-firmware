@@ -122,6 +122,7 @@ set(SUITES
     test_elm327_search
     test_elm327_canguard
     test_elm327_extaddr
+    test_elm327_fc
     test_elm327_can_signal
     test_comm_iface
     test_vif
@@ -166,6 +167,7 @@ set(test_elm327_bytebus_FW ${ELM327_FW})
 set(test_elm327_search_FW  ${ELM327_FW})
 set(test_elm327_canguard_FW ${ELM327_FW})
 set(test_elm327_extaddr_FW ${ELM327_FW})
+set(test_elm327_fc_FW ${ELM327_FW})
 set(test_elm327_can_signal_FW ${FW_DIR}/frontend/elm327/elm327_can_signal.c)
 set(test_comm_iface_FW     "")
 set(test_button_FW         "")
