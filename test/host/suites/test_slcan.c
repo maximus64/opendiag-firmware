@@ -157,10 +157,8 @@ TEST(the_whole_lawicel_table_is_offered) {
     static const struct {
         const char *cmd;
         int rate;
-    } table[] = {{"S0\r", 10000},
-                 {"S1\r", 20000},
-                 {"S3\r", 100000},
-                 {"S7\r", 800000}};
+    } table[] = {
+        {"S0\r", 10000}, {"S1\r", 20000}, {"S3\r", 100000}, {"S7\r", 800000}};
 
     slcan_open();
     for (unsigned i = 0; i < sizeof(table) / sizeof(table[0]); i++) {

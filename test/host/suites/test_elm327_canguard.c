@@ -74,11 +74,28 @@ TEST(one_search_classifies_the_bus_once_however_many_protocols_it_tries) {
     TEST_ASSERT_EQUAL_INT(1, listen_opens());
 }
 
-TEST(a_single_noisy_reading_refuses_can_for_that_search) {
+TEST(a_noisy_500k_reading_with_a_silent_250k_window_is_quiet) {
     search_setup();
-    /* The one reading sees errors and no frames: OTHER. The datasheet has no
-     * second look, so the search sends on no standard-rate CAN protocol. */
+    /* The 500 kbit/s window sees errors and no frames. The 250 kbit/s window is
+     * silent with no errors, so nothing is on the wire: QUIET, and the search
+     * sends on the standard-rate CAN protocols. That is the trade-off the owner
+     * asked for (see elm327_can_classify). */
     fake_can_script_open(0, 0, 0, 4);
+    fake_can_stage_response(CAN_11BIT_REPLY_ID, 8, can_reply, 5);
+
+    TEST_ASSERT_EQUAL_STRING(SEARCHING
+                             "7E8 06 41 00 BE 3F B8 13 00 \r" ELM_PROMPT,
+                             elm_ask("0100\r"));
+
+    TEST_ASSERT_TRUE(transmit_opened_at(500000));
+}
+
+TEST(a_noisy_250k_window_refuses_can_for_that_search) {
+    search_setup();
+    /* Errors in both windows and no frames: the bus is at some other rate, so
+     * the search must not send on a standard rate into it. */
+    fake_can_script_open(0, 0, 0, 4);
+    fake_can_script_open(1, 0, 0, 4);
     fake_can_stage_response(CAN_11BIT_REPLY_ID, 8, can_reply, 5);
 
     TEST_ASSERT_EQUAL_STRING(SEARCHING "UNABLE TO CONNECT\r" ELM_PROMPT,
@@ -88,9 +105,26 @@ TEST(a_single_noisy_reading_refuses_can_for_that_search) {
     TEST_ASSERT_FALSE(transmit_opened_at(250000));
 }
 
+TEST(a_bus_error_left_by_an_earlier_session_does_not_refuse_a_quiet_bus) {
+    search_setup();
+    /* An earlier session left three errors on the driver's count. The search
+     * opens the bus, which clears that count, and the bus is quiet. The
+     * baseline must be read after the open, or the difference wraps, the bus
+     * looks noisy at both rates, and every CAN protocol is refused. */
+    fake_can_stage_bus_errors(3);
+    fake_can_stage_response(CAN_11BIT_REPLY_ID, 8, can_reply, 5);
+
+    TEST_ASSERT_EQUAL_STRING(SEARCHING
+                             "7E8 06 41 00 BE 3F B8 13 00 \r" ELM_PROMPT,
+                             elm_ask("0100\r"));
+
+    TEST_ASSERT_TRUE(transmit_opened_at(500000));
+}
+
 TEST(the_next_request_reads_the_bus_again_after_a_refused_search) {
     search_setup();
     fake_can_script_open(0, 0, 0, 4);
+    fake_can_script_open(1, 0, 0, 4);
     elm_ask("0100\r");
 
     /* The noise has gone. The next search reads a quiet bus and sends. */

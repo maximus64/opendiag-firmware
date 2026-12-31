@@ -49,10 +49,11 @@ static struct {
     bool overflow_next; /* next received frame reports BUS_RX_BUFFER_OVERFLOW */
     uint32_t rx_status; /* status staged with the frame just received */
 
-    uint32_t signal_bps; /* rate the signal is at; 0 for a quiet bus */
-    int signal_frames;   /* frames an open at that rate receives */
-    uint32_t signal_errors; /* errors an open at any other rate counts */
-    uint32_t bus_errors;    /* what get_stats reports */
+    uint32_t signal_bps;     /* rate the signal is at; 0 for a quiet bus */
+    int signal_frames;       /* frames an open at that rate receives */
+    uint32_t signal_errors;  /* errors an open at any other rate counts */
+    uint32_t bus_errors;     /* what get_stats reports */
+    uint32_t pending_errors; /* errors that arrive after an open */
     int open_count;
     uint32_t open_bps[MAX_OPENS];
     bool open_listen[MAX_OPENS];
@@ -77,6 +78,8 @@ static struct {
 } g;
 
 void fake_can_stage_overflow(void) { g.overflow_next = true; }
+
+void fake_can_stage_bus_errors(uint32_t errors) { g.bus_errors += errors; }
 
 void fake_can_reset(void) {
     memset(&g, 0, sizeof(g));
@@ -315,7 +318,7 @@ int fake_can_open_count(void) { return g.open_count; }
 
 uint32_t fake_can_open_bitrate(int idx) {
     return idx >= 0 && idx < g.open_count && idx < MAX_OPENS ? g.open_bps[idx]
-                                                              : 0;
+                                                             : 0;
 }
 
 bool fake_can_open_listen(int idx) {
@@ -326,7 +329,9 @@ bool fake_can_open_listen(int idx) {
 
 /* What the wires carry is there whether or not this node is listening: frames
  * at the signal's rate, and errors at any other. A rate of zero is no signal
- * at any rate, so it adds errors wherever the bus is opened. */
+ * at any rate, so it adds errors wherever the bus is opened. The errors are
+ * held until the next receive, so they land after a caller's baseline read
+ * just after the open, as they do on the bus. */
 static void carry_signal(uint32_t bps, int frames, uint32_t errors,
                          uint32_t bitrate) {
     if (bitrate == bps) {
@@ -334,7 +339,7 @@ static void carry_signal(uint32_t bps, int frames, uint32_t errors,
             fake_can_stage_stale(0x7E8, 0, NULL);
         }
     } else {
-        g.bus_errors += errors;
+        g.pending_errors += errors;
     }
 }
 
@@ -344,6 +349,10 @@ static esp_err_t can_ops_open(const bus_cfg_t *cfg) {
     if (!cfg || cfg->bitrate == 0) {
         return ESP_ERR_INVALID_ARG;
     }
+
+    /* can_setup() clears the driver's error count on every open. */
+    g.bus_errors = 0;
+    g.pending_errors = 0;
 
     idx = g.open_count;
     if (idx < MAX_OPENS) {
@@ -435,6 +444,9 @@ static int can_ops_train(const bus_msg_t *msgs, unsigned count,
 static int can_ops_recv(bus_msg_t *msg, TickType_t wait) {
     struct can_frame f;
     size_t len;
+
+    g.bus_errors += g.pending_errors;
+    g.pending_errors = 0;
 
     if (can_receive(&f, wait) != 0) {
         return BUS_ERR_TIMEOUT;

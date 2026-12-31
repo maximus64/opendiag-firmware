@@ -28,8 +28,8 @@ TEST(a_quiet_bus_is_sent_to_when_pp28_allows_it_by_default) {
 }
 
 TEST(a_quiet_bus_is_refused_when_pp28_bit0_is_clear) {
-    TEST_ASSERT_FALSE(elm327_can_signal_send_ok(
-        ELM327_CAN_SIGNAL_QUIET, RATE_500K, PP28_DEFAULT & ~1u));
+    TEST_ASSERT_FALSE(elm327_can_signal_send_ok(ELM327_CAN_SIGNAL_QUIET,
+                                                RATE_500K, PP28_DEFAULT & ~1u));
 }
 
 TEST(a_500k_signal_is_sent_to_at_500k_by_default) {
@@ -77,8 +77,8 @@ TEST(a_signal_at_another_rate_is_refused_for_a_standard_setting) {
     TEST_ASSERT_FALSE(elm327_can_signal_send_ok(ELM327_CAN_SIGNAL_OTHER,
                                                 RATE_250K, PP28_DEFAULT));
     /* The match bits say nothing about a rate they do not name. */
-    TEST_ASSERT_FALSE(elm327_can_signal_send_ok(ELM327_CAN_SIGNAL_OTHER,
-                                                RATE_500K, 0));
+    TEST_ASSERT_FALSE(
+        elm327_can_signal_send_ok(ELM327_CAN_SIGNAL_OTHER, RATE_500K, 0));
 }
 
 TEST(a_signal_at_another_rate_is_sent_for_a_non_standard_setting) {

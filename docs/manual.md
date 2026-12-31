@@ -271,7 +271,8 @@ transmitting (ELM327DSL p. 65). The adapter takes one reading, as the datasheet 
 sends only as that reading allows. If the bus carries 500 kbit/s frames, only the 500k protocols are
 sent on it; 250 kbit/s frames, only the 250k ones; a quiet bus is sent on, unless PP 28 says
 otherwise; and a bus with errors but no frames at either rate is treated as something else, which
-no CAN protocol is sent on by default. `AT PP 28` controls this check
+no CAN protocol is sent on by default. A noisy 500k reading followed by silence at 250k, with no errors
+there, counts as quiet, so one glitch does not refuse CAN for that search. `AT PP 28` controls this check
 (see [at_commands.md](at_commands.md)). The check runs only during a search: a protocol named with
 `AT SP` is sent as asked. A search that refuses to send on CAN reports `UNABLE TO CONNECT` if no
 other bus answers.
@@ -433,8 +434,10 @@ For a rate the table lacks, send `s` followed by the two SJA1000 timing register
 when it is within 0.5% of one of the rates in the table, which is how 83.3 kbit/s (500 kbit/s divided by 6)
 and 33.3 kbit/s are reached. It refuses any other rate rather than running a nearby one.
 
-Rates beyond the OBD-II set (10k, 20k, 33.3k, 83.3k, 95.2k, 100k and 800k) are not yet checked on a
-vehicle bus; the bench check is outstanding.
+Rates beyond the OBD-II set (10k, 20k, 33.3k, 83.3k, 100k and 800k) are not yet checked on a
+vehicle bus; the bench check is outstanding. 95.2k is refused, not run. The ESP32-S3 driver can calculate a timing for it
+(an exact 95238 bit/s at an 80 MHz APB clock, with a 70.8% sample point), but that is a calculation and has not
+been checked on a bus, and a request for it would otherwise run on a nearby rate.
 
 ### Listen-only
 

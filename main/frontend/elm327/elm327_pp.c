@@ -35,7 +35,8 @@ static struct {
     ELM327_PP28_DEFAULT,
 };
 
-/** The value a restore makes active: the stored one when ON, else the default. */
+/** The value a restore makes active: the stored one when ON, else the default.
+ */
 static uint8_t pp28_effective(void) {
     return pp28.enabled ? pp28.stored : ELM327_PP28_DEFAULT;
 }

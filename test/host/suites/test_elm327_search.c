@@ -115,8 +115,7 @@ TEST(a_second_request_after_a_failed_search_searches_again) {
      * requests may show 'SEARCHING'". */
     TEST_ASSERT_EQUAL_STRING(SEARCHING "UNABLE TO CONNECT\r" ELM_PROMPT,
                              elm_ask("0100\r"));
-    TEST_ASSERT_EQUAL_INT(2 * CAN_PROTOCOLS_IN_A_SEARCH,
-                          can_transmit_opens());
+    TEST_ASSERT_EQUAL_INT(2 * CAN_PROTOCOLS_IN_A_SEARCH, can_transmit_opens());
 }
 
 TEST(a_search_stops_at_can_11_bit_when_an_ecu_answers) {

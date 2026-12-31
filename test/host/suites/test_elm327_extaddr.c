@@ -5,8 +5,8 @@
  *
  * With AT CEA hh the ELM327 puts hh in front of every CAN frame it sends, and
  * accepts only replies whose first byte is the receive address: the tester
- * address F1 unless AT CER changed it. AT CEA turns the feature off and restores
- * the receive address, and so do AT D, AT Z and AT WS.
+ * address F1 unless AT CER changed it. AT CEA turns the feature off and
+ * restores the receive address, and so do AT D, AT Z and AT WS.
  */
 
 #include "elm327_harness.h"
@@ -42,7 +42,8 @@ TEST(a_formatted_request_starts_with_the_address_byte) {
 
     elm_ask("0100\r");
 
-    /* 12 is the address; 02 is the single-frame PCI for two bytes; then 01 00. */
+    /* 12 is the address; 02 is the single-frame PCI for two bytes; then 01 00.
+     */
     const struct can_frame *f = last_sent();
     TEST_ASSERT_EQUAL_INT(0x12, f->data[0]);
     TEST_ASSERT_EQUAL_INT(0x02, f->data[1]);
@@ -70,6 +71,22 @@ TEST(without_cea_the_request_has_no_address_byte) {
     elm_ask("0100\r");
 
     TEST_ASSERT_EQUAL_INT(0x02, last_sent()->data[0]);
+}
+
+TEST(a_raw_client_gets_the_ecu_flow_control_under_cea) {
+    cea_setup("ATCEA12\r");
+    elm_ok("ATCAF0\r");
+    elm_ok("ATH1\r");
+
+    /* The client's own first frame, raw: with the address the adapter sends 12
+     * 10 14 49 02 01 31 44. The ECU's flow control is F1 30 ..., so the PCI is
+     * the second byte, and it has to be found there, not in the first. */
+    static const uint8_t flow_control[8] = {0xF1, 0x30, 0x00, 0x00,
+                                            0x00, 0x00, 0x00, 0x00};
+    fake_can_stage_response(0x7E8, 8, flow_control, 5);
+
+    TEST_ASSERT_EQUAL_STRING("7E8 F1 30 00 00 00 00 00 00 \r" ELM_PROMPT,
+                             elm_ask("10144902013144\r"));
 }
 
 TEST(a_reply_from_the_tester_address_is_accepted_under_cea) {

@@ -71,6 +71,29 @@ TEST(cfc0_shows_the_first_frame) {
                              ask_with_first_frame());
 }
 
+TEST(cfc0_under_caf0_shows_the_consecutive_frames_too) {
+    fc_setup();
+    elm_ok("ATH1\r");
+    elm_ok("ATCAF0\r");
+    elm_ok("ATCFC0\r");
+    TEST_ASSERT_EQUAL_STRING("7E8 10 14 49 02 01 31 44 34 \r" ELM_PROMPT,
+                             ask_with_first_frame());
+
+    /* p.14: with CAF0 "no bytes will be hidden", so the consecutive frames the
+     * ECU sends after the client's own flow control are shown as they came. The
+     * client's 300000 is that flow control, sent as given. */
+    static const uint8_t cf1[8] = {0x21, 0x49, 0x02, 0x02,
+                                   0x31, 0x44, 0x34, 0x35};
+    static const uint8_t cf2[8] = {0x22, 0x36, 0x37, 0x38,
+                                   0x39, 0x00, 0x00, 0x00};
+    fake_can_stage_response(0x7E8, 8, cf1, 5);
+    fake_can_stage_response(0x7E8, 8, cf2, 5);
+
+    TEST_ASSERT_EQUAL_STRING("7E8 21 49 02 02 31 44 34 35 \r"
+                             "7E8 22 36 37 38 39 00 00 00 \r" ELM_PROMPT,
+                             elm_ask("300000\r"));
+}
+
 TEST(cfc1_turns_the_reply_back_on) {
     fc_setup();
     elm_ok("ATCFC0\r");
@@ -121,7 +144,8 @@ TEST(fc_sm2_sends_the_user_bytes_on_the_first_frame_id) {
 
     ask_with_first_frame();
 
-    /* p.63: mode 2 keeps the ID the first frame gave, and uses the user data. */
+    /* p.63: mode 2 keeps the ID the first frame gave, and uses the user data.
+     */
     const struct can_frame *f = last_sent();
     TEST_ASSERT_EQUAL_INT(0x7E0, f->id);
     TEST_ASSERT_EQUAL_INT(0x30, f->data[0]);
@@ -154,11 +178,13 @@ TEST(fc_sh_cuts_the_top_bit_of_three_digits) {
     TEST_ASSERT_EQUAL_INT(0x0E8, last_sent()->id);
 }
 
-TEST(fc_sm1_under_cea_leads_with_the_address) {
+TEST(fc_sm1_under_cea_sends_the_bytes_as_given) {
     fc_setup();
-    elm_ok("ATCEA12\r");
-    elm_ok("ATFC SH 7E8\r");
-    elm_ok("ATFC SD 00 11 22\r");
+    /* The p.64 example: AT CEA 04 with AT FC SD 04 30 FF 00 in mode 1 on 7B0.
+     * The address is one of the user's bytes, so nothing is added to it. */
+    elm_ok("ATCEA04\r");
+    elm_ok("ATFC SH 7B0\r");
+    elm_ok("ATFC SD 04 30 FF 00\r");
     elm_ok("ATFC SM 1\r");
     static const uint8_t addressed_first[8] = {0xF1, 0x10, 0x14, 0x49,
                                                0x02, 0x01, 0x31, 0x44};
@@ -166,9 +192,10 @@ TEST(fc_sm1_under_cea_leads_with_the_address) {
 
     elm_ask("0100\r");
 
-    /* The address byte goes in front of the user bytes, as on every CEA send. */
-    TEST_ASSERT_EQUAL_MEM("\x12\x00\x11\x22\x00\x00\x00\x00", last_sent()->data,
-                          8);
+    /* p.64: 7B0 04 30 FF 00 00 00 00 00 on the wire. */
+    const struct can_frame *f = last_sent();
+    TEST_ASSERT_EQUAL_HEX32(0x7B0, f->id);
+    TEST_ASSERT_EQUAL_MEM("\x04\x30\xFF\x00\x00\x00\x00\x00", f->data, 8);
 }
 
 TEST(fc_sm1_needs_a_header_and_data) {

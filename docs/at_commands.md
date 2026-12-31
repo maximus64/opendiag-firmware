@@ -175,14 +175,16 @@ Bits 5 to 1 are not used here.
 | `RTR` | send an RTR message | |
 | `V0, V1` | use of Variable DLC off, or on | |
 
-Extended addressing (`CEA hh`, `CER hh`) follows ELM327DSL v2.3 p.14-15 and p.64. Two details are not
-settled by the datasheet and have not been checked against a captured session: whether automatic
-formatting (CAF1) hides the address byte on receive, and how the address byte appears with headers on
-(AT H1). The current code hides it under CAF1 and shows it with headers on.
+Extended addressing (`CEA hh`, `CER hh`) follows ELM327DSL v2.3 p.14-15 and p.64. With automatic
+formatting on and headers off, the address byte is hidden on receive (p.64 shows `50 81` for a reply that
+arrives as `7C0 F1 02 50 81`); with headers on it is shown. `FC SD` bytes under CEA are sent as given,
+so the address is one of them, as in the p.64 example `AT FC SD 04 30 FF 00`.
 
 Flow control (`CFC`, `FC SM/SH/SD`) follows p.14 and pp.62-63. The datasheet does not say what
 `CFC0` displays for a first frame that gets no flow control reply. This adapter shows that frame and
-stops waiting for the rest of the message, which is our choice and not checked against a capture.
+stops waiting for the rest of the message, which is our choice and not checked against a capture. With
+auto formatting off (`CAF0`), the consecutive frames the ECU then sends for the client's own flow control
+are shown as they arrive, since p.14 says no bytes are hidden under `CAF0`.
 The bytes set by `FC SD` are sent as given, with no check on their content. p.63 defines the mode 1 and 2
 reply as the custom message, so a reply such as `FC SD 00 11 22` goes out unchanged, and a malformed
 flow control frame reaches the ECU as typed. Anyone using modes 1 and 2 on a vehicle is responsible for

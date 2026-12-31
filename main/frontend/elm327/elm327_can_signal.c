@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /**
  * @file elm327_can_signal.c
- * @brief The send rule of ELM327DSL p.65, as a function of the classified signal.
+ * @brief The send rule of ELM327DSL p.65, as a function of the classified
+ * signal.
  */
 
 #include "elm327_can_signal.h"

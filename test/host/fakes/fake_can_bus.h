@@ -51,6 +51,12 @@ void fake_can_stage_stale_status(uint32_t id, uint8_t dlc, const uint8_t *data,
 /** The next frame reports BUS_RX_BUFFER_OVERFLOW, as after a lost burst. */
 void fake_can_stage_overflow(void);
 
+/**
+ * @brief Errors already on the driver's count, as an earlier session leaves
+ *        them. The next open clears them, as can_setup() does.
+ */
+void fake_can_stage_bus_errors(uint32_t errors);
+
 /* --- Inspecting the driver's lifecycle --- */
 
 int fake_can_setup_count(void);
