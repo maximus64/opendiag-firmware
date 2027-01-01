@@ -60,11 +60,11 @@ PP 28 is the CAN filter that applies only while a search is running (p. 74-76). 
 
 | Bit | Meaning when set (default) | Meaning when clear |
 | :--- | :--- | :--- |
-| 7 | send a 500 kbit/s protocol only when the bus carries 500 kbit/s | send it even if the bus carries another rate |
-| 6 | send a 250 kbit/s protocol only when the bus carries 250 kbit/s | send it even if the bus carries another rate |
+| 7 | on a 500 kbit/s bus, send only the 500 kbit/s protocols | on a 500 kbit/s bus, the 250 kbit/s protocols may send too |
+| 6 | on a 250 kbit/s bus, send only the 250 kbit/s protocols | on a 250 kbit/s bus, the 500 kbit/s protocols may send too |
 | 0 | send on a bus that is quiet | do not send on a quiet bus |
 
-Bits 5 to 1 are not used here.
+Bits 5 to 1 are not used here. On a bus at any other rate a search does not send on CAN, whatever PP 28 says.
 
 ### Voltage Reading Commands
 

@@ -2188,11 +2188,17 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
                 stream->state == ISOTP_RX_IDLE) {
                 elm327_print_can_frame(e, rx.id, rx.dlc, rx.data);
                 frame_counter++;
-                /* A shown frame restarts the window, as a frame on the path
-                 * below does. Without that the window runs out about ten
-                 * frames into a long transfer. */
-                if (!response_pending)
-                    Timer_start(&timer, elm327_collection_window(e));
+                /* A consecutive frame restarts the window, or it runs out
+                 * partway through a long transfer. Nothing else may: a
+                 * periodic ID let through by AT CRA would hold the request
+                 * open for as long as the bus has traffic.
+                 *
+                 * The whole AT ST time, not the learned window: that one is
+                 * measured from request to reply, and the gap between these
+                 * frames is the STmin the client asked for, up to 127 ms. */
+                if (!response_pending && rx.dlc > addr_len &&
+                    rx.data[addr_len] >> 4 == 2)
+                    Timer_start(&timer, elm327_timeout_limit(e));
             }
             if (num_frame > 0 && frame_counter >= (unsigned)num_frame)
                 return 0;
@@ -3046,7 +3052,7 @@ static int elm327_kline_xfer(elm327_ctx_t *e, const uint8_t *frame, size_t len,
 }
 
 /**
- * How long a classification listens to a bus. The datasheet gives no window.
+ * How long a classification listens for a frame. The datasheet gives no window.
  * A CAN bus with traffic on it sends frames every few milliseconds, so this
  * almost always hears one, and the search pays it once, not once a protocol.
  */
@@ -3056,13 +3062,16 @@ static int elm327_kline_xfer(elm327_ctx_t *e, const uint8_t *frame, size_t len,
 #define ELM327_CAN_RATE_250K 250000u
 
 /**
- * @brief Listen on the CAN pins at @p bitrate for one window, driving nothing.
+ * @brief Listen on the CAN pins at @p bitrate until a frame arrives or the
+ *        window ends, driving nothing.
+ *
+ * One valid frame settles the rate, so there is nothing to wait for after it.
  *
  * Listen-only does not acknowledge or transmit, so nothing the listener does
  * can disturb the bus it is measuring.
  *
- * @param frames Out: valid frames received in the window.
- * @param errors Out: bus errors counted in the window.
+ * @param frames Out: 1 if a valid frame arrived, else 0.
+ * @param errors Out: bus errors counted while listening.
  * @return 0, or ELM327_BUS_FAILED when the bus would not open to listen.
  */
 static int elm327_can_listen(uint32_t bitrate, uint32_t *frames,
@@ -3087,11 +3096,11 @@ static int elm327_can_listen(uint32_t bitrate, uint32_t *frames,
     *frames = 0;
     bus_msg_init(&msg, buf, sizeof(buf));
     Timer_start(&timer, ELM327_CAN_SIGNAL_WINDOW_MS);
-    while (!Timer_is_expired(&timer)) {
+    while (!*frames && !Timer_is_expired(&timer)) {
         int rc = vif_bus_recv(VIF_OWNER_LINK, VIF_BUS_CAN, &msg,
                               pdMS_TO_TICKS(ELM327_CAN_SIGNAL_POLL_MS));
         if (rc >= 0 && !(msg.status & BUS_RX_LINK_DOWN)) {
-            (*frames)++;
+            *frames = 1;
         }
     }
 

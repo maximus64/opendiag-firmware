@@ -74,6 +74,30 @@ TEST(one_search_classifies_the_bus_once_however_many_protocols_it_tries) {
     TEST_ASSERT_EQUAL_INT(1, listen_opens());
 }
 
+/** How long a search takes, on a bus carrying @p frames frames at 500k. */
+static uint32_t search_ms(int frames) {
+    fake_can_set_signal(500000, frames, 4);
+    fake_can_stage_response(CAN_11BIT_REPLY_ID, 8, can_reply, 5);
+
+    uint64_t start = fake_clock_ms();
+    TEST_ASSERT_EQUAL_STRING(SEARCHING
+                             "7E8 06 41 00 BE 3F B8 13 00 \r" ELM_PROMPT,
+                             elm_ask("0100\r"));
+    return (uint32_t)(fake_clock_ms() - start);
+}
+
+TEST(listening_stops_at_the_first_frame) {
+    search_setup();
+    uint32_t quiet = search_ms(0);
+
+    elm_ask("ATZ\r");
+    search_setup();
+    uint32_t busy = search_ms(3);
+
+    /* One frame settles the rate. Only a silent bus costs the whole window. */
+    TEST_ASSERT_EQUAL_INT(ELM327_CAN_SIGNAL_WINDOW_MS, quiet - busy);
+}
+
 TEST(a_noisy_500k_reading_with_a_silent_250k_window_is_quiet) {
     search_setup();
     /* The 500 kbit/s window sees errors and no frames. The 250 kbit/s window is

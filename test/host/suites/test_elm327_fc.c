@@ -123,6 +123,68 @@ TEST(cfc0_under_caf0_keeps_the_window_open_across_a_long_transfer) {
                              strstr(reply, "7E8 28 28 28 28 28 28 28 28 "));
 }
 
+TEST(cfc0_under_caf0_waits_out_stmin_after_a_fast_ecu_was_learned) {
+    static const uint8_t single[8] = {0x03, 0x41, 0x00, 0xBE};
+    fc_setup();
+    elm_ok("ATH1\r");
+
+    /* Adaptive timing learns a window of some 30 ms from these. */
+    for (int i = 0; i < 20; i++) {
+        fake_can_stage_response(0x7E8, 8, single, 5);
+        elm_ask("0100\r");
+    }
+
+    elm_ok("ATCAF0\r");
+    elm_ok("ATCFC0\r");
+    for (uint8_t sn = 1; sn <= 20; sn++) {
+        uint8_t cf[8] = {(uint8_t)(0x20 | (sn & 0x0F)), sn};
+        fake_can_stage_response(0x7E8, 8, cf, sn == 1 ? 5 : 127);
+    }
+
+    /* STmin 7F is the longest a client can ask for: 127 ms. */
+    TEST_ASSERT_NOT_NULL(
+        strstr(elm_ask("30007F\r"), "7E8 24 14 00 00 00 00 00 00 \r\r>"));
+}
+
+TEST(cfc0_under_caf0_and_cea_finds_the_consecutive_frame_after_the_address) {
+    fc_setup();
+    elm_ok("ATH1\r");
+    elm_ok("ATCAF0\r");
+    elm_ok("ATCFC0\r");
+    elm_ok("ATCEA12\r");
+
+    /* The PCI is the second byte here. F1 is not a consecutive frame, so a
+     * check of the first byte would let the window run out. */
+    for (uint8_t sn = 1; sn <= 40; sn++) {
+        uint8_t cf[8] = {0xF1, (uint8_t)(0x20 | (sn & 0x0F)), sn};
+        fake_can_stage_response(0x7E8, 8, cf, 20);
+    }
+
+    TEST_ASSERT_NOT_NULL(
+        strstr(elm_ask("300000\r"), "7E8 F1 28 28 00 00 00 00 00 \r\r>"));
+}
+
+TEST(caf0_ends_a_request_while_a_periodic_id_keeps_arriving) {
+    fc_setup();
+    elm_ok("ATH1\r");
+    elm_ok("ATCAF0\r");
+    elm_ok("ATCRA3E8\r");
+
+    /* Two seconds of a broadcast that is not ISO-TP. Its frames are shown, but
+     * they must not restart the window, or the request lasts as long as the
+     * traffic does. */
+    static const uint8_t broadcast[8] = {0x50, 0x01, 0x02, 0x03,
+                                         0x04, 0x05, 0x06, 0x07};
+    for (int i = 0; i < 100; i++)
+        fake_can_stage_response(0x3E8, 8, broadcast, 20);
+
+    uint64_t start = fake_clock_ms();
+    const char *reply = elm_ask("0201000000000000\r");
+
+    TEST_ASSERT_NOT_NULL(strstr(reply, "3E8 50 01 02 03 04 05 06 07 \r"));
+    TEST_ASSERT_TRUE(fake_clock_ms() - start < 500);
+}
+
 TEST(cfc1_turns_the_reply_back_on) {
     fc_setup();
     elm_ok("ATCFC0\r");
