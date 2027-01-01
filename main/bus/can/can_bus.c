@@ -653,13 +653,14 @@ static esp_err_t can_setup(int baud_rate, bool manual, bool listen_only) {
 
     return ESP_OK;
 
-fail: {
-    esp_err_t cleanup = can_bus_teardown();
-    if (cleanup != ESP_OK) {
-        ESP_LOGE(TAG, "startup cleanup incomplete: %s",
-                 esp_err_to_name(cleanup));
+fail:
+    {
+        esp_err_t cleanup = can_bus_teardown();
+        if (cleanup != ESP_OK) {
+            ESP_LOGE(TAG, "startup cleanup incomplete: %s",
+                     esp_err_to_name(cleanup));
+        }
     }
-}
     return err;
 }
 

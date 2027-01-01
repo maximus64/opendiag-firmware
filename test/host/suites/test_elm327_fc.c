@@ -94,6 +94,35 @@ TEST(cfc0_under_caf0_shows_the_consecutive_frames_too) {
                              elm_ask("300000\r"));
 }
 
+TEST(cfc0_under_caf0_keeps_the_window_open_across_a_long_transfer) {
+    fc_setup();
+    elm_ok("ATH1\r");
+    elm_ok("ATCAF0\r");
+    elm_ok("ATCFC0\r");
+    ask_with_first_frame();
+
+    /* Forty consecutive frames, 20 ms apart. Each one restarts the collection
+     * window, as the frames do in the CFC1 path. A window that is not restarted
+     * runs out about ten frames in. */
+    for (uint8_t sn = 1; sn <= 40; sn++) {
+        uint8_t cf[8] = {(uint8_t)(0x20 | (sn & 0x0F))};
+        memset(&cf[1], sn, sizeof(cf) - 1);
+        fake_can_stage_response(0x7E8, 8, cf, 20);
+    }
+
+    const char *reply = elm_ask("300000\r");
+
+    /* Each shown frame ends in a CR, and so does the prompt's "\r>". */
+    int lines = 0;
+    for (const char *p = reply; *p; p++) {
+        if (*p == '\r')
+            lines++;
+    }
+    TEST_ASSERT_EQUAL_INT(41, lines);
+    TEST_ASSERT_EQUAL_STRING("7E8 28 28 28 28 28 28 28 28 \r" ELM_PROMPT,
+                             strstr(reply, "7E8 28 28 28 28 28 28 28 28 "));
+}
+
 TEST(cfc1_turns_the_reply_back_on) {
     fc_setup();
     elm_ok("ATCFC0\r");

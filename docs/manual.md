@@ -435,9 +435,9 @@ when it is within 0.5% of one of the rates in the table, which is how 83.3 kbit/
 and 33.3 kbit/s are reached. It refuses any other rate rather than running a nearby one.
 
 Rates beyond the OBD-II set (10k, 20k, 33.3k, 83.3k, 100k and 800k) are not yet checked on a
-vehicle bus; the bench check is outstanding. 95.2k is refused, not run. The ESP32-S3 driver can calculate a timing for it
-(an exact 95238 bit/s at an 80 MHz APB clock, with a 70.8% sample point), but that is a calculation and has not
-been checked on a bus, and a request for it would otherwise run on a nearby rate.
+vehicle bus; the bench check is outstanding. 95.2k is refused, not run. A hand-set timing exists for it
+(an exact 95238 bit/s at an 80 MHz APB clock, with BRP 42 and a 75% sample point), but the driver's own calculation
+does not produce it, and that timing has not been checked on a bus. A request for it would otherwise run on a nearby rate.
 
 ### Listen-only
 

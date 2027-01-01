@@ -2188,6 +2188,11 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
                 stream->state == ISOTP_RX_IDLE) {
                 elm327_print_can_frame(e, rx.id, rx.dlc, rx.data);
                 frame_counter++;
+                /* A shown frame restarts the window, as a frame on the path
+                 * below does. Without that the window runs out about ten
+                 * frames into a long transfer. */
+                if (!response_pending)
+                    Timer_start(&timer, elm327_collection_window(e));
             }
             if (num_frame > 0 && frame_counter >= (unsigned)num_frame)
                 return 0;
