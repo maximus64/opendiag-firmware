@@ -13,6 +13,7 @@ nav:
   - User manual: manual.md
   - J2534 interface: j2534.md
   - ELM327 commands: at_commands.md
+  - Diagnostic services: diagnostics.md
   - Firmware update: update/index.html
 
 theme:
