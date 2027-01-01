@@ -518,10 +518,13 @@ static esp_err_t can_setup(int baud_rate, bool manual, bool listen_only) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    if (baud_rate < 0 || !can_rate_supported((uint32_t)baud_rate)) {
+    uint32_t canonical = can_bitrate_canonical((uint32_t)baud_rate);
+    if (baud_rate <= 0 || canonical == 0) {
         ESP_LOGE(TAG, "Unsupported CAN baud rate %d\n", baud_rate);
         return ESP_ERR_INVALID_ARG;
     }
+    /* Run the rate the table names, not the one asked for: 83334 is 83333. */
+    baud_rate = (int)canonical;
     /* AUX_CAN is for tapping a bus that is not on the OBD socket (a C-CAN
      * with the engine and ABS on it): never drive it, whatever the client
      * asked for. */
@@ -891,8 +894,15 @@ static int can_ops_ioctl(bus_ioctl_t id, const void *in, void *out) {
 
 /* set_param and get_param stay NULL: the rate is fixed at open and
  * the rest of bus_param_t is byte bus timing. The generic calls answer
- * BUS_ERR_UNSUPPORTED for them, which is the honest answer. Statistics come
- * from the controller instead, through can_print_stat(). */
+ * BUS_ERR_UNSUPPORTED for them, which is the honest answer. The full
+ * per-cause counters come from the controller through can_print_stat();
+ * get_stats carries only the error total, which the ELM327 search needs
+ * without the claim. */
+static void can_get_stats(bus_stats_t *out) {
+    memset(out, 0, sizeof(*out));
+    out->rx_bus_error = __atomic_load_n(&bus_errors, __ATOMIC_RELAXED);
+}
+
 const bus_ops_t can_bus_ops = {
     .name = "CAN",
     .open = can_ops_open,
@@ -902,5 +912,6 @@ const bus_ops_t can_bus_ops = {
     .send_train = can_ops_send_train,
     .recv = can_ops_recv,
     .ioctl = can_ops_ioctl,
+    .get_stats = can_get_stats,
     .listener = &listener,
 };

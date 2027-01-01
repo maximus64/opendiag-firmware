@@ -266,6 +266,17 @@ Automatic search tries CAN first (500k before 250k), then K-Line, then J1850. Se
 by hand skips the search and connects faster. `AT SS` switches to the SAE J1978 order, which
 starts with J1850.
 
+Before a search first sends on CAN, the adapter listens to pins 6 and 14 for a moment without
+transmitting (ELM327DSL p. 65). The adapter takes one reading, as the datasheet does, and a search
+sends only as that reading allows. If the bus carries 500 kbit/s frames, only the 500k protocols are
+sent on it; 250 kbit/s frames, only the 250k ones; a quiet bus is sent on, unless PP 28 says
+otherwise; and a bus with errors but no frames at either rate is treated as something else, which
+no CAN protocol is sent on by default. A noisy 500k reading followed by silence at 250k, with no errors
+there, counts as quiet, so one glitch does not refuse CAN for that search. `AT PP 28` controls this check
+(see [at_commands.md](at_commands.md)). The check runs only during a search: a protocol named with
+`AT SP` is sent as asked. A search that refuses to send on CAN reports `UNABLE TO CONNECT` if no
+other bus answers.
+
 The full list of supported AT commands is in [at_commands.md](at_commands.md).
 
 ### OpenDIAG extensions
@@ -408,13 +419,25 @@ Supported bit rates:
 
 | Command | Rate |
 | --- | --- |
+| `S0` | 10 kbit/s |
+| `S1` | 20 kbit/s |
 | `S2` | 50 kbit/s |
+| `S3` | 100 kbit/s |
 | `S4` | 125 kbit/s |
 | `S5` | 250 kbit/s |
 | `S6` | 500 kbit/s |
+| `S7` | 800 kbit/s |
 | `S8` | 1 Mbit/s |
 
-The adapter refuses other rates rather than substituting a nearby one.
+For a rate the table lacks, send `s` followed by the two SJA1000 timing registers as four hex digits
+(BTR0 then BTR1, for a 16 MHz clock), as CANUSB tools do. The adapter runs the rate the registers describe
+when it is within 0.5% of one of the rates in the table, which is how 83.3 kbit/s (500 kbit/s divided by 6)
+and 33.3 kbit/s are reached. It refuses any other rate rather than running a nearby one.
+
+Rates beyond the OBD-II set (10k, 20k, 33.3k, 83.3k, 100k and 800k) are not yet checked on a
+vehicle bus; the bench check is outstanding. 95.2k is refused, not run. A hand-set timing exists for it
+(an exact 95238 bit/s at an 80 MHz APB clock, with BRP 42 and a 75% sample point), but the driver's own calculation
+does not produce it, and that timing has not been checked on a bus. A request for it would otherwise run on a nearby rate.
 
 ### Listen-only
 

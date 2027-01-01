@@ -14,6 +14,8 @@
 #include "board_features.h"
 #include "can_xfer.h"
 #include "common.h"
+#include "elm327_can_signal.h"
+#include "elm327_pp.h"
 #include "isotp.h"
 #include "j1850_pwm.h"
 #include "j1850_vpw.h"
@@ -94,6 +96,9 @@ typedef enum {
     ELM327_IFR_AUTO,    /**< AT IFR1 / IFR5: acknowledge if the K bit asks. */
     ELM327_IFR_ON,      /**< AT IFR2 / IFR6: acknowledge regardless. */
 } elm327_ifr_mode_t;
+
+/** Most data bytes a user flow-control reply can carry (p.62: "1-5 bytes"). */
+#define ELM327_FC_DATA_MAX 5u
 
 /** The AT-settable knobs. Reset to defaults whenever the front-end starts. */
 typedef struct {
@@ -193,7 +198,36 @@ typedef struct {
     bool can_filter;
     uint32_t cf_id;
     uint32_t cf_mask;
+
+    /**
+     * AT CEA hh and AT CER hh (ELM327DSL p.14-15). Extended addressing puts an
+     * address byte in front of every CAN frame. cea_addr is the one sent, and
+     * cer_addr is the one a reply must carry: the tester address, F1, unless
+     * AT CER changed it.
+     */
+    bool cea;
+    uint8_t cea_addr;
+    uint8_t cer_addr;
+
+    /**
+     * AT CFC and AT FC SM/SH/SD (ELM327DSL p.14, pp.62-63). CFC0 stops the
+     * automatic flow control reply to a first frame, and is on by default.
+     * fc_mode 0 lets the adapter build that reply. Modes 1 and 2 send the
+     * bytes in fc_data instead; mode 1 also takes its ID from fc_header. A
+     * user reply needs its data set first, and mode 1 its header too (p.62).
+     */
+    bool cfc;
+    uint8_t fc_mode;
+    bool fc_header_set;
+    bool fc_header_ext;
+    uint32_t fc_header;
+    uint8_t fc_len;
+    uint8_t fc_data[ELM327_FC_DATA_MAX];
 } elm327_settings_t;
+
+/** The tester address (p.15): the first byte of a reply under AT CEA by
+ * default. */
+#define ELM327_CEA_DEFAULT_RX 0xF1u
 
 /* Timing evidence belongs to one exchange until the next command. */
 typedef struct {
@@ -261,6 +295,17 @@ typedef struct {
      * speaks, not to watch four of them fail.
      */
     bool in_search;
+
+    /**
+     * What the bus on pins 6 and 14 carries, classified once per search.
+     *
+     * The datasheet only measures while a search is running, and stops once a
+     * protocol answers (p.65), because the measurement is slow. The bus does
+     * not change within one search, so a single classification serves every
+     * attempt in it. Cleared when a search starts.
+     */
+    elm327_can_signal_t can_signal;
+    bool can_signal_known;
 } elm327_ctx_t;
 
 static elm327_ctx_t g_elm327;
@@ -324,6 +369,9 @@ static void elm327_kline_reconcile(elm327_ctx_t *e);
 static void elm327_kline_apply_wakeup(elm327_ctx_t *e);
 
 static bool elm327_at_extra_command(elm327_ctx_t *e, const char *cmd);
+static unsigned elm327_can_addr_len(const elm327_ctx_t *e);
+static bool elm327_can_addr_ok(const elm327_ctx_t *e, const uint8_t *data,
+                               unsigned dlc);
 
 static size_t elm327_uart_read_bytes(elm327_ctx_t *e, uint8_t *buffer,
                                      size_t len, TickType_t ticks_to_wait) {
@@ -463,6 +511,21 @@ static void elm327_load_defaults(elm327_ctx_t *e) {
     e->settings.wakeup_ms = 0x92u * 20u;
     e->settings.wakeup_len = 0;
     elm327_clear_can_filter(&e->settings);
+    /* AT D, AT Z and AT WS all come through here, so extended addressing ends
+     * with them, as p.14 says for AT D and AT Z. */
+    e->settings.cea = false;
+    e->settings.cea_addr = 0;
+    e->settings.cer_addr = ELM327_CEA_DEFAULT_RX;
+    /* p.14: CFC1 is the default. p.18: AT D restores the custom flow control
+     * header and data, so a mode set by the user goes back to 0 with them. */
+    e->settings.cfc = true;
+    e->settings.fc_mode = 0;
+    e->settings.fc_header_set = false;
+    e->settings.fc_header_ext = false;
+    e->settings.fc_len = 0;
+    /* A defaults restore is the one moment a programmable parameter changes
+     * (ELM327DSL p.71, "D" type), so the stored values come into force here. */
+    elm327_pp_restore_defaults();
 }
 
 /**
@@ -549,22 +612,29 @@ static int at_set_programing_voltage(elm327_ctx_t *e, const char *arg) {
     return 0;
 }
 
+/**
+ * @brief Parse exactly @p n bytes of hex digits; ELM327_AT_BAD_ARG if the
+ *        argument is any other length or holds a non-hex digit.
+ */
+static int at_parse_bytes(const char *arg, size_t n, uint8_t *out) {
+    if (strlen(arg) != 2 * n) {
+        return ELM327_AT_BAD_ARG;
+    }
+
+    for (size_t i = 0; i < n; i++) {
+        int8_t hi = hex_char_to_int(arg[2 * i]);
+        int8_t lo = hex_char_to_int(arg[2 * i + 1]);
+        if (hi < 0 || lo < 0) {
+            return ELM327_AT_BAD_ARG;
+        }
+        out[i] = (uint8_t)(hi << 4 | lo);
+    }
+    return 0;
+}
+
 /** @brief Parse a two digit hex argument; ELM327_AT_BAD_ARG if not one. */
 static int at_parse_byte(const char *arg, uint8_t *out) {
-    int8_t hi, lo;
-
-    if (strlen(arg) != 2) {
-        return ELM327_AT_BAD_ARG;
-    }
-
-    hi = hex_char_to_int(arg[0]);
-    lo = hex_char_to_int(arg[1]);
-    if (hi < 0 || lo < 0) {
-        return ELM327_AT_BAD_ARG;
-    }
-
-    *out = (uint8_t)(hi << 4 | lo);
-    return 0;
+    return at_parse_bytes(arg, 1, out);
 }
 
 static int at_set_header(elm327_ctx_t *e, const char *arg) {
@@ -1526,6 +1596,17 @@ static void elm327_print_can_frame(elm327_ctx_t *e, uint32_t id, uint8_t dlc,
         dlc = 8;
     }
 
+    /* AT CEA: the first byte is the address, not part of the frame (p.14), so
+     * the formatted view drops it with the header. The raw view keeps it.
+     * p.64 shows the same: with headers off, the reply "7C0 F1 02 50 81" is
+     * printed as "50 81", and with headers on the exchange shows the
+     * address. */
+    if (e->settings.can_auto_format && !e->settings.show_header && dlc >= 1 &&
+        e->settings.cea) {
+        data++;
+        dlc--;
+    }
+
     if (e->settings.can_auto_format && !e->settings.show_header && dlc >= 1) {
         type = data[0] >> 4;
 
@@ -1829,6 +1910,25 @@ static bool elm327_can_reply_id_ok(const elm327_ctx_t *e, uint32_t id) {
     return (id & CAN_EFF_MASK & 0x03FFFF00u) == 0x00DAF100u;
 }
 
+/** @brief Bytes in front of the frame that AT CEA puts there: one, or none. */
+static unsigned elm327_can_addr_len(const elm327_ctx_t *e) {
+    return e->settings.cea ? 1u : 0u;
+}
+
+/**
+ * @brief AT CEA's second filter (p.14): a reply passes only when its first
+ *        byte is the receive address, on top of the identifier test.
+ *
+ * With AT CEA off there is no address byte to test, so every frame passes.
+ */
+static bool elm327_can_addr_ok(const elm327_ctx_t *e, const uint8_t *data,
+                               unsigned dlc) {
+    if (!e->settings.cea) {
+        return true;
+    }
+    return dlc >= 1 && data[0] == e->settings.cer_addr;
+}
+
 /**
  * @brief Where a flow control frame for @p reply_id has to be addressed.
  *
@@ -1849,6 +1949,32 @@ static uint32_t elm327_can_flow_control_id(const elm327_ctx_t *e,
     }
 
     return 0x18DA0000u | ((reply_id & 0xFFu) << 8) | 0xF1u | CAN_EFF_FLAG;
+}
+
+/**
+ * @brief AT FC SM 1 and 2 (p.62-63): the reply to a first frame is the user's
+ *        bytes, not the adapter's.
+ *
+ * Mode 1 takes its ID from AT FC SH. Mode 2 keeps the ID the first frame gave,
+ * and so does mode 0, which is why this runs only for the two user modes. The
+ * bytes are the whole payload: the p.63 example "7E8 00 11 22" sends 00 11 22
+ * as the data. Under CEA the address is one of those bytes, so nothing is added
+ * here: the p.64 example is "AT FC SD 04 30 FF 00" with "AT CEA 04", and the
+ * frame on the wire is "7B0 04 30 FF 00 00 00 00 00". The rest of the frame is
+ * filled with the stream's padding value, so a short reply is padded the way
+ * the adapter's own reply would be.
+ */
+static void elm327_fc_user_reply(const elm327_ctx_t *e,
+                                 const isotp_rx_t *stream,
+                                 struct can_frame *fc) {
+    const elm327_settings_t *s = &e->settings;
+    unsigned n = s->fc_len;
+
+    if (s->fc_mode == 1)
+        fc->id = s->fc_header | (s->fc_header_ext ? CAN_EFF_FLAG : 0);
+    memcpy(fc->data, s->fc_data, n);
+    memset(&fc->data[n], stream->config.pad_value, sizeof(fc->data) - n);
+    fc->dlc = stream->config.pad ? 8 : n;
 }
 
 /**
@@ -1914,8 +2040,10 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
         tx_frame.id |= CAN_EFF_FLAG;
     }
 
+    unsigned a = elm327_can_addr_len(e);
+
     if (e->settings.can_auto_format) {
-        if (len > sizeof(tx_frame.data) - 1) {
+        if (len > sizeof(tx_frame.data) - 1 - a) {
             ESP_LOGE(TAG, "%u bytes do not fit a formatted frame; try AT CAF0",
                      (unsigned)len);
             return ELM327_XFER_FAILED;
@@ -1924,19 +2052,26 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
         isotp_config_t config = isotp_config_default(tx_frame.id, tx_frame.id);
         config.functional = multicast;
         config.pad = e->settings.current_protocol != ELM327_PROTO_CAN_SAE_J1939;
+        config.extended_address = e->settings.cea;
+        config.tx_address = e->settings.cea_addr;
         isotp_tx_t transport;
         if (isotp_tx_init(&transport, &config) < 0 ||
             isotp_tx_start(&transport, frame, len, 0) < 0 ||
             isotp_tx_next(&transport, &tx_frame, 0) != ISOTP_FRAME)
             return ELM327_XFER_FAILED;
     } else {
-        if (len > sizeof(tx_frame.data)) {
+        if (len > sizeof(tx_frame.data) - a) {
             ESP_LOGE(TAG, "%u bytes do not fit a CAN frame", (unsigned)len);
             return ELM327_XFER_FAILED;
         }
 
-        memcpy(&tx_frame.data[0], frame, len);
-        tx_frame.dlc = len;
+        /* p.14: the hh value is the first data byte of all CAN messages sent,
+         * with formatting off as well as on. */
+        if (a) {
+            tx_frame.data[0] = e->settings.cea_addr;
+        }
+        memcpy(&tx_frame.data[a], frame, len);
+        tx_frame.dlc = len + a;
     }
 
     /*
@@ -2002,6 +2137,8 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
         ret = can_frame_recv(&rx, ticks ? ticks : 1);
         if (ret || !rx.dlc || rx.dlc > 8 || !elm327_can_reply_id_ok(e, rx.id))
             continue;
+        if (!elm327_can_addr_ok(e, rx.data, rx.dlc))
+            continue;
         now = (uint32_t)Timer_elapsed_ms(&since_request) * 1000u;
 
         if (!multicast && !e->settings.can_filter &&
@@ -2009,9 +2146,11 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
              address_mask))
             continue;
 
-        /* Raw clients use CAF0 to conduct their own outgoing FC exchange. */
-        if (!e->settings.can_auto_format && rx.dlc >= 3 &&
-            rx.data[0] >> 4 == 3) {
+        /* Raw clients use CAF0 to conduct their own outgoing FC exchange. The
+         * PCI follows the CEA address byte, if there is one. */
+        unsigned addr_len = elm327_can_addr_len(e);
+        if (!e->settings.can_auto_format && rx.dlc >= addr_len + 3 &&
+            rx.data[addr_len] >> 4 == 3) {
             elm327_print_can_frame(e, rx.id, rx.dlc, rx.data);
             return 0;
         }
@@ -2031,31 +2170,66 @@ static int elm327_can_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
             isotp_config_t config = isotp_config_default(
                 elm327_can_fc_tx_id(e, rx.id, tx_frame.id, multicast), rx.id);
             config.rx_mask = address_mask;
+            config.extended_address = e->settings.cea;
+            config.tx_address = e->settings.cea_addr;
+            config.rx_address = e->settings.cer_addr;
             isotp_rx_init(stream, &config, NULL, ISOTP_MAX_PAYLOAD);
         }
         isotp_segment_t segment;
         ret = isotp_rx_feed(stream, &rx, now, &segment);
         if (ret < 0)
             goto fail;
-        if (ret == ISOTP_IGNORED)
+        if (ret == ISOTP_IGNORED) {
+            /* CAF0 shows every frame as it arrived (p.14). After CFC0 dropped
+             * the stream, the consecutive frames the ECU sends for the client's
+             * own flow control have no stream, so they are shown here,
+             * unchanged, and counted as frames. */
+            if (!e->settings.can_auto_format &&
+                stream->state == ISOTP_RX_IDLE) {
+                elm327_print_can_frame(e, rx.id, rx.dlc, rx.data);
+                frame_counter++;
+                /* A shown frame restarts the window, as a frame on the path
+                 * below does. Without that the window runs out about ten
+                 * frames into a long transfer. */
+                if (!response_pending)
+                    Timer_start(&timer, elm327_collection_window(e));
+            }
+            if (num_frame > 0 && frame_counter >= (unsigned)num_frame)
+                return 0;
             continue;
+        }
         if (segment.replaced)
             elm327_send_string(e, "?\r");
 
         struct can_frame fc;
-        int fc_result = isotp_rx_flow_control(stream, &fc, now);
+        int fc_result = e->settings.cfc
+                            ? isotp_rx_flow_control(stream, &fc, now)
+                            : ISOTP_IGNORED;
         if (fc_result < 0)
             goto fail;
         if (fc_result == ISOTP_FRAME) {
+            if (e->settings.fc_mode == 1 || e->settings.fc_mode == 2)
+                elm327_fc_user_reply(e, stream, &fc);
             int sent = can_frame_send_confirmed(&fc);
             now = (uint32_t)Timer_elapsed_ms(&since_request) * 1000u;
             if (isotp_rx_confirm(stream, sent == 0, now) < 0)
                 goto fail;
+        } else if (!e->settings.cfc && segment.started && !segment.complete) {
+            /* p.14 says CFC0 turns off the automatic flow control reply, and
+             * nothing else is said. Without that reply, ISO 15765-2 has the
+             * ECU give up on its own timer, so the rest of the message is not
+             * expected. We show the first frame and drop the stream rather
+             * than hold the request open for that timeout. Both the display
+             * and the drop are our choice: the datasheet does not say what
+             * CFC0 shows. Under CAF0 the frames that follow are still shown
+             * as they arrive, below, so a client with its own flow control
+             * sees the rest. */
+            stream->state = ISOTP_RX_IDLE;
         }
         uint8_t display_dlc = rx.dlc;
         if (e->settings.can_auto_format && !e->settings.show_header &&
             !segment.started)
-            display_dlc = 1 + segment.length;
+            display_dlc = elm327_can_addr_len(e) + 1 + segment.length;
         elm327_print_can_frame(e, rx.id, display_dlc, rx.data);
         uint32_t latency_ms = (uint32_t)Timer_elapsed_ms(&since_request);
         bool pending = segment.started && segment.complete &&
@@ -2249,7 +2423,7 @@ static elm327_reply_kind_t elm327_late_reply_kind(const elm327_ctx_t *e,
 
     if (elm327_bus(e) == VIF_BUS_CAN) {
         /* ponytail: no late-reply learning under AT CEA or a raw format. */
-        if (!e->settings.can_auto_format || len > 8 ||
+        if (!e->settings.can_auto_format || e->settings.cea || len > 8 ||
             !elm327_can_reply_id_ok(e, msg->id))
             return ELM327_REPLY_NONE;
         uint32_t mask = elm327_can_is_11bit(e)
@@ -2871,10 +3045,149 @@ static int elm327_kline_xfer(elm327_ctx_t *e, const uint8_t *frame, size_t len,
     return elm327_bus_xfer(e, frame, len, num_frame, KLINE_FRAME_CAP, false, 0);
 }
 
+/**
+ * How long a classification listens to a bus. The datasheet gives no window.
+ * A CAN bus with traffic on it sends frames every few milliseconds, so this
+ * almost always hears one, and the search pays it once, not once a protocol.
+ */
+#define ELM327_CAN_SIGNAL_WINDOW_MS 150
+#define ELM327_CAN_SIGNAL_POLL_MS 10
+#define ELM327_CAN_RATE_500K 500000u
+#define ELM327_CAN_RATE_250K 250000u
+
+/**
+ * @brief Listen on the CAN pins at @p bitrate for one window, driving nothing.
+ *
+ * Listen-only does not acknowledge or transmit, so nothing the listener does
+ * can disturb the bus it is measuring.
+ *
+ * @param frames Out: valid frames received in the window.
+ * @param errors Out: bus errors counted in the window.
+ * @return 0, or ELM327_BUS_FAILED when the bus would not open to listen.
+ */
+static int elm327_can_listen(uint32_t bitrate, uint32_t *frames,
+                             uint32_t *errors) {
+    vif_bus_cfg_t cfg = {.bitrate = bitrate, .listen_only = true};
+    bus_stats_t before, after;
+    bus_msg_t msg;
+    uint8_t buf[8];
+    Timer timer;
+
+    if (vif_bus_open(VIF_OWNER_LINK, VIF_BUS_CAN, &cfg) != ESP_OK) {
+        return ELM327_BUS_FAILED;
+    }
+    /* The open clears the driver's error count (can_setup), so the baseline is
+     * read after it. Read before, a count left by an earlier session wraps the
+     * difference below. */
+    if (vif_bus_stats(VIF_BUS_CAN, &before) != 0) {
+        vif_bus_close(VIF_OWNER_LINK, VIF_BUS_CAN);
+        return ELM327_BUS_FAILED;
+    }
+
+    *frames = 0;
+    bus_msg_init(&msg, buf, sizeof(buf));
+    Timer_start(&timer, ELM327_CAN_SIGNAL_WINDOW_MS);
+    while (!Timer_is_expired(&timer)) {
+        int rc = vif_bus_recv(VIF_OWNER_LINK, VIF_BUS_CAN, &msg,
+                              pdMS_TO_TICKS(ELM327_CAN_SIGNAL_POLL_MS));
+        if (rc >= 0 && !(msg.status & BUS_RX_LINK_DOWN)) {
+            (*frames)++;
+        }
+    }
+
+    vif_bus_stats(VIF_BUS_CAN, &after);
+    vif_bus_close(VIF_OWNER_LINK, VIF_BUS_CAN);
+
+    *errors = after.rx_bus_error - before.rx_bus_error;
+    return 0;
+}
+
+/**
+ * @brief Classify what the bus on pins 6 and 14 carries (ELM327DSL p.65).
+ *
+ * One reading, as p.65 makes it: the signal is measured once, and the send
+ * logic runs on that measurement. The datasheet's classes are 500 kbit/s, 250
+ * kbit/s, "not 250 or 500 kbps" and "input is quiet", and this is those four.
+ *
+ * What the datasheet does not give is how long to listen. The 150 ms window
+ * (ELM327_CAN_SIGNAL_WINDOW_MS) is this firmware's choice, not the chip's. The
+ * order is also ours, not the datasheet's: 500 kbit/s is tried first because it
+ * is the common OBD-II rate (Linux can327 driver doc, "500000 bit/s is a common
+ * rate for OBD-II diagnostics"). Errors with no frame at 500 send the reading
+ * on to 250 kbit/s.
+ *
+ * The 250 kbit/s window decides OTHER from QUIET by its errors. A bus at any
+ * other rate gives errors in every window, so no frames and no errors at 250
+ * means nothing is on the wire. A noisy 500 kbit/s reading followed by a silent
+ * 250 kbit/s window is therefore QUIET, and the search may send. That is a
+ * trade-off: one glitch at 500 no longer refuses CAN for that search. PP 28 is
+ * the opt-out.
+ *
+ * @return 0, or ELM327_BUS_FAILED when the bus could not be listened to.
+ */
+static int elm327_can_classify(elm327_can_signal_t *out) {
+    uint32_t frames = 0;
+    uint32_t errors = 0;
+    uint32_t errors_250 = 0;
+
+    if (elm327_can_listen(ELM327_CAN_RATE_500K, &frames, &errors) != 0) {
+        return ELM327_BUS_FAILED;
+    }
+    if (frames) {
+        *out = ELM327_CAN_SIGNAL_500K;
+        return 0;
+    }
+    if (!errors) {
+        *out = ELM327_CAN_SIGNAL_QUIET;
+        return 0;
+    }
+
+    if (elm327_can_listen(ELM327_CAN_RATE_250K, &frames, &errors_250) != 0) {
+        return ELM327_BUS_FAILED;
+    }
+    if (frames) {
+        *out = ELM327_CAN_SIGNAL_250K;
+    } else if (errors_250) {
+        *out = ELM327_CAN_SIGNAL_OTHER;
+    } else {
+        *out = ELM327_CAN_SIGNAL_QUIET;
+    }
+    return 0;
+}
+
+/**
+ * @brief Whether a search may transmit on this protocol's CAN bus (p.65).
+ *
+ * The check is part of searching. p.65: "This logic is only used while
+ * searching for a valid protocol." A protocol the client chose with AT SP is
+ * sent as asked, so it is not checked here. A bus that cannot be listened to
+ * is refused, as one that will not answer would be.
+ */
+static bool elm327_search_may_send(elm327_ctx_t *e, uint8_t proto) {
+    vif_bus_cfg_t cfg = {0};
+
+    if (!e->in_search ||
+        elm327_bus_for_protocol(proto, &cfg, NULL) != VIF_BUS_CAN) {
+        return true;
+    }
+    if (!e->can_signal_known) {
+        if (elm327_can_classify(&e->can_signal) != 0) {
+            return false;
+        }
+        e->can_signal_known = true;
+    }
+
+    return elm327_can_signal_send_ok(e->can_signal, cfg.bitrate,
+                                     elm327_pp28_active());
+}
+
 /** @brief Run one protocol's transfer, whichever kind of bus it is. */
 static int elm327_try_protocol(elm327_ctx_t *e, uint8_t proto,
                                const uint8_t *frame, size_t len,
                                int num_frame) {
+    if (!elm327_search_may_send(e, proto)) {
+        return ELM327_XFER_FAILED;
+    }
     if (elm327_set_protocol(e, proto) != 0) {
         return ELM327_XFER_FAILED;
     }
@@ -2988,6 +3301,7 @@ static int elm327_search_protocol_xfer(elm327_ctx_t *e, const uint8_t *frame,
     int ret = ELM327_XFER_NO_DATA;
 
     e->in_search = true;
+    e->can_signal_known = false;
 
     if (first != ELM327_PROTO_AUTO) {
         ret = elm327_search_attempt(e, first, &prev, frame, len, num_frame);
@@ -3095,6 +3409,53 @@ static bool elm327_at_extra_command(elm327_ctx_t *e, const char *cmd) {
             s->cf_id = id;
             s->cf_mask = mask;
         }
+    } else if (strncmp(cmd, "CFC", 3) == 0) {
+        /* Checked before CF, which would otherwise take CFC as a filter. p.14:
+         * CFC0 stops the automatic flow control reply, and CFC1 restores it. */
+        if ((cmd[3] != '0' && cmd[3] != '1') || cmd[4] != '\0') {
+            reply = bad;
+        } else {
+            s->cfc = cmd[3] == '1';
+        }
+    } else if (strncmp(cmd, "FCSM", 4) == 0) {
+        /* pp.62-63. Modes 8, 9 and A (firmware 2.3) send after every message,
+         * not only a first frame, and this front-end does not do that yet, so
+         * they are refused rather than taken as mode 0. Mode 1 needs the header
+         * and the data set first, and mode 2 the data (p.62, p.63). */
+        uint8_t mode = cmd[4] - '0';
+        if (cmd[4] < '0' || cmd[4] > '2' || cmd[5] != '\0') {
+            reply = bad;
+        } else if ((mode == 1 && !(s->fc_header_set && s->fc_len)) ||
+                   (mode == 2 && !s->fc_len)) {
+            reply = bad;
+        } else {
+            s->fc_mode = mode;
+        }
+    } else if (strncmp(cmd, "FCSH", 4) == 0) {
+        /* p.63: three digits give an 11 bit ID and eight a 29 bit one. The
+         * top bit of three (or top three of eight) is cut, not refused, as for
+         * CF. */
+        if (at_parse_can_id(&cmd[4], false, &id, NULL)) {
+            reply = bad;
+        } else {
+            s->fc_header = id;
+            s->fc_header_ext = strlen(&cmd[4]) == 8;
+            s->fc_header_set = true;
+        }
+    } else if (strncmp(cmd, "FCSD", 4) == 0) {
+        /* p.62: one to five data bytes. Spaces are stripped before dispatch, so
+         * "FC SD 00 11 22" arrives here as FCSD001122. The bytes are not
+         * checked for content: p.63 sends them as the custom reply, and the
+         * docs say so. */
+        size_t digits = strlen(&cmd[4]);
+        uint8_t data[ELM327_FC_DATA_MAX];
+        if (digits == 0 || digits % 2 != 0 || digits / 2 > ELM327_FC_DATA_MAX ||
+            at_parse_bytes(&cmd[4], digits / 2, data)) {
+            reply = bad;
+        } else {
+            memcpy(s->fc_data, data, digits / 2);
+            s->fc_len = (uint8_t)(digits / 2);
+        }
     } else if (strncmp(cmd, "CF", 2) == 0) {
         if (at_parse_can_id(&cmd[2], false, &id, NULL)) {
             reply = bad;
@@ -3113,6 +3474,32 @@ static bool elm327_at_extra_command(elm327_ctx_t *e, const char *cmd) {
                 s->cf_id = 0;
             s->can_filter = true;
             s->cf_mask = id;
+        }
+    } else if (strcmp(cmd, "CEA") == 0) {
+        /* p.14: AT CEA turns the feature off and restores the receive address.
+         */
+        s->cea = false;
+        s->cer_addr = ELM327_CEA_DEFAULT_RX;
+    } else if (strncmp(cmd, "CEA", 3) == 0) {
+        uint8_t addr;
+
+        if (at_parse_byte(&cmd[3], &addr)) {
+            reply = bad;
+        } else {
+            s->cea = true;
+            s->cea_addr = addr;
+        }
+    } else if (strncmp(cmd, "CER", 3) == 0) {
+        uint8_t addr;
+
+        if (at_parse_byte(&cmd[3], &addr)) {
+            reply = bad;
+        } else {
+            s->cer_addr = addr;
+        }
+    } else if (strncmp(cmd, "PP", 2) == 0) {
+        if (elm327_pp_command(&cmd[2]) != 0) {
+            reply = bad;
         }
     } else {
         return false;
@@ -3328,7 +3715,11 @@ static bool elm327_fe_start(void) {
      * every claim on the way in, so there is no bus here to inherit and
      * nothing to reconcile: the first request selects a protocol and opens
      * one.
+     *
+     * The programmable parameters are not settings in this sense: they were
+     * stored in NVS, and they come back here, before the defaults are applied.
      */
+    elm327_pp_load();
     elm327_load_defaults(e);
 
     return true;

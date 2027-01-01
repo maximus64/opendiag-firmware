@@ -45,12 +45,26 @@ so.
 
 | CMD | Description | Supported |
 | :--- | :--- | :--- |
-| `PP xx OFF` | disable Prog Parameter xx | |
-| `PP FF OFF` | all Prog Parameters disabled | |
-| `PP xx ON` | enable Prog Parameter xx | |
-| `PP FF ON` | all Prog Parameters enabled | |
-| `PP xx SV yy` | for PP xx, Set the Value to yy | |
-| `PPS` | print a PP Summary | |
+| `PP 28 SV yy` | set PP 28 (CAN filter while searching) to yy. Takes effect at the next `AT D`, `AT Z`, `AT WS` or power-on | ✅ |
+| `PP 28 ON` | enable PP 28. Takes effect at the next `AT D`, `AT Z`, `AT WS` or power-on | ✅ |
+| `PP 28 OFF` | disable PP 28, so the built-in default (`FF`) applies | ✅ |
+| `PP FF OFF` | all Prog Parameters disabled; PP 28 goes back to its default and stays off after power-off | ✅ |
+| `PP xx OFF` / `PP xx ON` / `PP xx SV yy` | any other Prog Parameter | not yet (`?`) |
+| `PP FF ON`, `PPS` | all Prog Parameters enabled; PP summary | not yet (`?`) |
+
+PP 28 is stored in non-volatile storage, so it survives power-off. Its value is written in two steps,
+as the datasheet requires (p. 71): `SV` sets the pending value, and `ON` makes it stored and enabled.
+A write that cannot be stored is refused with `?`, and the previous value stays in force.
+
+PP 28 is the CAN filter that applies only while a search is running (p. 74-76). Its bits are:
+
+| Bit | Meaning when set (default) | Meaning when clear |
+| :--- | :--- | :--- |
+| 7 | send a 500 kbit/s protocol only when the bus carries 500 kbit/s | send it even if the bus carries another rate |
+| 6 | send a 250 kbit/s protocol only when the bus carries 250 kbit/s | send it even if the bus carries another rate |
+| 0 | send on a bus that is quiet | do not send on a quiet bus |
+
+Bits 5 to 1 are not used here.
 
 ### Voltage Reading Commands
 
@@ -136,12 +150,12 @@ so.
 | :--- | :--- | :--- |
 | `C0, C1` | send Confirmation off, or on | |
 | `CAF0, CAF1` | Automatic Formatting off, or on |  ✅ |
-| `CEA` | CAN Extended Addressing off | |
-| `CEA hh` | use CAN Extended Address hh | |
-| `CER hh` | set CAN Extended Rx address to hh | |
+| `CEA` | CAN Extended Addressing off, and the receive address back to F1 | ✅ |
+| `CEA hh` | use CAN Extended Address hh: sent as the first byte of every CAN frame, and only replies that carry the receive address (CER) in front are accepted | ✅ |
+| `CER hh` | set CAN Extended Rx address to hh (default F1, the tester address) | ✅ |
 | `CF hhh` | set the ID Filter to hhh | ✅ |
 | `CF hhhhhhhh` | set the ID Filter to hhhhhhhh | ✅ |
-| `CFC0, CFC1` | Flow Controls off, or on | |
+| `CFC0, CFC1` | Flow Controls off, or on | ✅ |
 | `CM hhh` | set the ID Mask to hhh | ✅ |
 | `CM hhhhhhhh` | set the ID Mask to hhhhhhhh | ✅ |
 | `CP hh` | set CAN Priority to hh (29 bit) | |
@@ -153,13 +167,30 @@ so.
 | `CTM1` | set Timer Multiplier to 1 | |
 | `CTM5` | set Timer Multiplier to 5 | |
 | `D0, D1` | display of the DLC off, or on | ✅ |
-| `FC SM h` | Flow Control, Set the Mode to h | |
-| `FC SH hhh` | FC, Set the Header to hhh | |
-| `FC SH hhhhhhhh` | Set the Header to hhhhhhhh | |
-| `FC SD [1 - 5 bytes]` | FC, Set Data to [...] | |
+| `FC SM h` | Flow Control, Set the Mode to h (modes 0, 1 and 2; modes 8, 9 and A are refused with `?`) | ✅ |
+| `FC SH hhh` | FC, Set the Header to hhh | ✅ |
+| `FC SH hhhhhhhh` | Set the Header to hhhhhhhh | ✅ |
+| `FC SD [1 - 5 bytes]` | FC, Set Data to [...] | ✅ |
 | `PB xx yy` | Protocol B options and baud rate | |
 | `RTR` | send an RTR message | |
 | `V0, V1` | use of Variable DLC off, or on | |
+
+Extended addressing (`CEA hh`, `CER hh`) follows ELM327DSL v2.3 p.14-15 and p.64. With automatic
+formatting on and headers off, the address byte is hidden on receive (p.64 shows `50 81` for a reply that
+arrives as `7C0 F1 02 50 81`); with headers on it is shown. `FC SD` bytes under CEA are sent as given,
+so the address is one of them, as in the p.64 example `AT FC SD 04 30 FF 00`.
+
+Flow control (`CFC`, `FC SM/SH/SD`) follows p.14 and pp.62-63. The datasheet does not say what
+`CFC0` displays for a first frame that gets no flow control reply. This adapter shows that frame and
+stops waiting for the rest of the message, which is our choice and not checked against a capture. With
+auto formatting off (`CAF0`), the consecutive frames the ECU then sends for the client's own flow control
+are shown as they arrive, since p.14 says no bytes are hidden under `CAF0`.
+The bytes set by `FC SD` are sent as given, with no check on their content. p.63 defines the mode 1 and 2
+reply as the custom message, so a reply such as `FC SD 00 11 22` goes out unchanged, and a malformed
+flow control frame reaches the ECU as typed. Anyone using modes 1 and 2 on a vehicle is responsible for
+the bytes they send. Modes 8, 9 and A (firmware 2.3) send a reply after every received message, not only
+a first frame, and are refused until that is implemented. PP 25, the default for `CFC`, is not read: the default is
+CFC1, as p.14 states.
 
 ### J1939 CAN Specific Commands (protocols A to C)
 

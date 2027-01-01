@@ -302,6 +302,23 @@ TEST(physical_can_retime_accepts_50k_and_1m) {
     TEST_ASSERT_EQUAL_INT(0, set_rate(ch, 50000));
     TEST_ASSERT_EQUAL_INT(50000, fake_can_last_baud());
 }
+TEST(a_near_rate_is_reported_as_the_rate_the_bus_runs_at) {
+    /* 500 kbit/s / 6 is asked for as 83334 and run at the table's 83333. */
+    uint32_t ch = connect_can_at(0, 83334);
+    TEST_ASSERT_EQUAL_INT(83333, fake_can_last_baud());
+    TEST_ASSERT_EQUAL_INT(83333, data_rate(ch));
+
+    TEST_ASSERT_EQUAL_INT(0, set_rate(ch, 33334));
+    TEST_ASSERT_EQUAL_INT(33333, fake_can_last_baud());
+    TEST_ASSERT_EQUAL_INT(33333, data_rate(ch));
+
+    /* The same rate under another name is not a retime: the bus is not
+     * reopened. */
+    uint32_t setups = fake_can_setup_count();
+    TEST_ASSERT_EQUAL_INT(0, set_rate(ch, 33333));
+    TEST_ASSERT_EQUAL_INT(setups, fake_can_setup_count());
+}
+
 TEST(physical_can_retime_keeps_its_periodic_message_running) {
     uint32_t ch = connect_can_at(0, 500000);
     command(opendiag_Request_start_periodic_tag);

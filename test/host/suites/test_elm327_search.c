@@ -32,6 +32,24 @@ static const uint8_t bus_reply[10] = {0x48, 0x6B, 0x10, 0x41, 0x00,
 
 #define SEARCHING "SEARCHING...\r"
 
+/**
+ * @brief How many times the driver was opened to transmit.
+ *
+ * A search also opens the bus listen-only once, to classify what is on it
+ * (ELM327DSL p.65). Those opens are not protocol attempts, so these counts
+ * leave them out.
+ */
+static int can_transmit_opens(void) {
+    int n = 0;
+
+    for (int i = 0; i < fake_can_open_count(); i++) {
+        if (!fake_can_open_listen(i)) {
+            n++;
+        }
+    }
+    return n;
+}
+
 TEST(a_request_without_a_protocol_starts_a_search) {
     elm_echo_off();
 
@@ -60,7 +78,7 @@ TEST(a_search_tries_every_bus_before_giving_up) {
 
     /* All four ISO 15765-4 protocols, not just one: two bit rates times two
      * identifier widths, and a vehicle answers exactly one of them. */
-    TEST_ASSERT_MSG(fake_can_setup_count() == CAN_PROTOCOLS_IN_A_SEARCH,
+    TEST_ASSERT_MSG(can_transmit_opens() == CAN_PROTOCOLS_IN_A_SEARCH,
                     "not every CAN protocol was tried");
     TEST_ASSERT_MSG(fake_bus_setup_count(FAKE_BUS_KLINE) == 1,
                     "K-Line was not tried");
@@ -97,8 +115,7 @@ TEST(a_second_request_after_a_failed_search_searches_again) {
      * requests may show 'SEARCHING'". */
     TEST_ASSERT_EQUAL_STRING(SEARCHING "UNABLE TO CONNECT\r" ELM_PROMPT,
                              elm_ask("0100\r"));
-    TEST_ASSERT_EQUAL_INT(2 * CAN_PROTOCOLS_IN_A_SEARCH,
-                          fake_can_setup_count());
+    TEST_ASSERT_EQUAL_INT(2 * CAN_PROTOCOLS_IN_A_SEARCH, can_transmit_opens());
 }
 
 TEST(a_search_stops_at_can_11_bit_when_an_ecu_answers) {
@@ -115,7 +132,7 @@ TEST(a_search_stops_at_can_11_bit_when_an_ecu_answers) {
      * speaks it costs one bring-up rather than four. */
     TEST_ASSERT_EQUAL_STRING("A6\r" ELM_PROMPT, elm_ask("ATDPN\r"));
     TEST_ASSERT_TRUE(fake_can_is_up());
-    TEST_ASSERT_EQUAL_INT(1, fake_can_setup_count());
+    TEST_ASSERT_EQUAL_INT(1, can_transmit_opens());
     TEST_ASSERT_EQUAL_INT(0, fake_bus_setup_count(FAKE_BUS_KLINE));
 }
 
@@ -132,7 +149,7 @@ TEST(a_search_reaches_can_29_bit_when_the_11_bit_protocols_are_silent) {
                              elm_ask("0100\r"));
 
     TEST_ASSERT_EQUAL_STRING("A7\r" ELM_PROMPT, elm_ask("ATDPN\r"));
-    TEST_ASSERT_EQUAL_INT(2, fake_can_setup_count());
+    TEST_ASSERT_EQUAL_INT(2, can_transmit_opens());
     TEST_ASSERT_EQUAL_INT(0, fake_bus_setup_count(FAKE_BUS_KLINE));
 }
 
@@ -206,7 +223,7 @@ TEST(a_protocol_found_by_search_is_used_for_later_requests_without_searching) {
     /* Protocol 6 is live now, so this goes straight out on CAN. */
     TEST_ASSERT_EQUAL_STRING("7E8 06 41 00 BE 3F B8 13 00 \r" ELM_PROMPT,
                              elm_ask("0100\r"));
-    TEST_ASSERT_EQUAL_INT(1, fake_can_setup_count());
+    TEST_ASSERT_EQUAL_INT(1, can_transmit_opens());
 }
 
 /* ------------------------------------------------------------------ *
@@ -259,7 +276,7 @@ TEST(a_search_after_at_sp_0_tries_the_working_protocol_first) {
 
     /* Straight back to K-Line without going near CAN, and without the driver
      * being cycled - which is what would have cost the session on it. */
-    TEST_ASSERT_EQUAL_INT(0, fake_can_setup_count());
+    TEST_ASSERT_EQUAL_INT(0, can_transmit_opens());
     TEST_ASSERT_EQUAL_INT(1, fake_bus_setup_count(FAKE_BUS_KLINE));
     TEST_ASSERT_EQUAL_INT(0, fake_bus_teardown_count(FAKE_BUS_KLINE));
     TEST_ASSERT_EQUAL_STRING("A3\r" ELM_PROMPT, elm_ask("ATDPN\r"));
@@ -376,7 +393,7 @@ TEST(a_named_protocol_that_answers_never_reaches_the_fallback) {
     /* No SEARCHING line: the protocol the client named was right. */
     TEST_ASSERT_EQUAL_STRING("7E8 06 41 00 BE 3F B8 13 00 \r" ELM_PROMPT,
                              elm_ask("0100\r"));
-    TEST_ASSERT_EQUAL_INT(1, fake_can_setup_count());
+    TEST_ASSERT_EQUAL_INT(1, can_transmit_opens());
 }
 
 TEST(a_named_protocol_that_stays_silent_falls_back_to_a_search) {
@@ -405,7 +422,7 @@ TEST(the_fallback_does_not_retry_the_protocol_that_was_named) {
 
     /* Four CAN bring-ups, not five: protocol 7 was the named attempt, and the
      * search that follows skips it rather than asking a second time. */
-    TEST_ASSERT_EQUAL_INT(CAN_PROTOCOLS_IN_A_SEARCH, fake_can_setup_count());
+    TEST_ASSERT_EQUAL_INT(CAN_PROTOCOLS_IN_A_SEARCH, can_transmit_opens());
 }
 
 TEST(a_protocol_named_without_the_marker_does_not_fall_back) {
@@ -415,7 +432,7 @@ TEST(a_protocol_named_without_the_marker_does_not_fall_back) {
     /* "that protocol will become the default, and will be the only protocol
      * used by the ELM327 ... no other protocols will be attempted." */
     TEST_ASSERT_EQUAL_STRING("NO DATA\r" ELM_PROMPT, elm_ask("0100\r"));
-    TEST_ASSERT_EQUAL_INT(1, fake_can_setup_count());
+    TEST_ASSERT_EQUAL_INT(1, can_transmit_opens());
     TEST_ASSERT_EQUAL_STRING("7\r" ELM_PROMPT, elm_ask("ATDPN\r"));
 }
 
@@ -429,7 +446,7 @@ TEST(a_fallback_search_runs_once_for_the_request_that_triggered_it) {
      * CAN protocols. Four bring-ups, not eight: the marker arms the search
      * that follows the failure, and does not also leave the request looking
      * like one that never had a protocol at all. */
-    TEST_ASSERT_EQUAL_INT(CAN_PROTOCOLS_IN_A_SEARCH, fake_can_setup_count());
+    TEST_ASSERT_EQUAL_INT(CAN_PROTOCOLS_IN_A_SEARCH, can_transmit_opens());
 
     /* And the marker itself is gone. What is left is an ordinary unknown
      * protocol, which is a different thing: a client that reads AT DPN here
@@ -487,7 +504,7 @@ TEST(at_ss_searches_in_the_j1978_order) {
      * reverse of the fast order. */
     TEST_ASSERT_EQUAL_STRING(SEARCHING "41 00 BE \r" ELM_PROMPT,
                              elm_ask("0100\r"));
-    TEST_ASSERT_EQUAL_INT(0, fake_can_setup_count());
+    TEST_ASSERT_EQUAL_INT(0, can_transmit_opens());
     TEST_ASSERT_EQUAL_STRING("A3\r" ELM_PROMPT, elm_ask("ATDPN\r"));
 }
 
@@ -511,7 +528,7 @@ TEST(the_search_after_a_failed_one_still_opens_on_can) {
      * J1850 VPW, which is last in it. */
     elm_ask("0100\r");
 
-    int can_before = fake_can_setup_count();
+    int can_before = can_transmit_opens();
     int vpw_before = fake_bus_setup_count(FAKE_BUS_J1850_VPW);
 
     /* The vehicle wakes up on protocol 6, which the order starts with, so
@@ -530,7 +547,7 @@ TEST(the_search_after_a_failed_one_still_opens_on_can) {
                              "7E8 06 41 00 BE 3F B8 13 00 \r" ELM_PROMPT,
                              elm_ask("0100\r"));
 
-    TEST_ASSERT_EQUAL_INT(can_before + 1, fake_can_setup_count());
+    TEST_ASSERT_EQUAL_INT(can_before + 1, can_transmit_opens());
     TEST_ASSERT_EQUAL_INT(vpw_before, fake_bus_setup_count(FAKE_BUS_J1850_VPW));
 }
 
@@ -539,12 +556,12 @@ TEST(protocol_switch_stops_when_old_bus_cannot_close) {
     elm_ok("ATSP1\r");
     fake_bus_close_result(FAKE_BUS_J1850_PWM, ESP_ERR_TIMEOUT);
     TEST_ASSERT_EQUAL_STRING("?\r" ELM_PROMPT, elm_ask("ATSP6\r"));
-    TEST_ASSERT_EQUAL_INT(0, fake_can_setup_count());
+    TEST_ASSERT_EQUAL_INT(0, can_transmit_opens());
     TEST_ASSERT_EQUAL_INT(VIF_BUS_J1850_PWM,
                           vif_bus_current(VIF_OWNER_LINK, VIF_BUS_J1850_PWM));
     fake_bus_close_result(FAKE_BUS_J1850_PWM, ESP_OK);
     elm_ok("ATSP6\r");
-    TEST_ASSERT_EQUAL_INT(1, fake_can_setup_count());
+    TEST_ASSERT_EQUAL_INT(1, can_transmit_opens());
 }
 
 TEST(protocol_close_reports_failure_and_allows_retry) {

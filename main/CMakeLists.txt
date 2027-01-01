@@ -8,6 +8,8 @@ idf_component_register(SRCS main.c
                             vif/vif_ctrl.c
                             frontend/isotp.c
                             frontend/elm327/elm327_at.c
+                            frontend/elm327/elm327_can_signal.c
+                            frontend/elm327/elm327_pp.c
                             frontend/slcan/slcan.c
                             frontend/j2534/j2534.c
                             frontend/j2534/j2534_rx.c
