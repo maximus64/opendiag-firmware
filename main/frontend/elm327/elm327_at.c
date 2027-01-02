@@ -3195,6 +3195,11 @@ static int elm327_try_protocol(elm327_ctx_t *e, uint8_t proto,
                                const uint8_t *frame, size_t len,
                                int num_frame) {
     if (!elm327_search_may_send(e, proto)) {
+        /* Close what the last attempt left open, as switching to this protocol
+         * would have. Otherwise a K-Line session that stopped answering is
+         * still taken as up, and the K-Line attempts that follow skip their
+         * initialisation. */
+        vif_bus_release_all(VIF_OWNER_LINK);
         return ELM327_XFER_FAILED;
     }
     if (elm327_set_protocol(e, proto) != 0) {

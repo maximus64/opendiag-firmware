@@ -231,6 +231,10 @@ static void bus_setup(fake_bus_id_t id) {
 
     b->up = true;
     b->setup_count++;
+    /* Opening K-Line starts with no session, as in kline.c. A variant staged
+     * with fake_bus_kline_set_variant() stands. */
+    if (id == FAKE_BUS_KLINE)
+        g_link.connected = false;
 }
 
 static void bus_teardown(fake_bus_id_t id) {

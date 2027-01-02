@@ -186,6 +186,31 @@ TEST(a_bus_at_another_rate_is_not_transmitted_on_at_all) {
     TEST_ASSERT_FALSE(transmit_opened_at(250000));
 }
 
+TEST(a_search_that_skips_can_still_starts_k_line_afresh) {
+    static const uint8_t reply[] = {0x48, 0x6B, 0x10, 0x41, 0x00, 0xBE, 0x22};
+
+    elm_echo_off();
+    elm_kline_select("ATSP4\r");
+    elm_ok("ATSP0\r");
+
+    /* The ECU dropped the session, so the first attempt gets no answer, and
+     * the CAN pins carry a rate the search must not send on. The K-Line
+     * attempts after that need an initialisation: what is left of the old
+     * session answers nothing (ELM327DSL p.35). */
+    fake_can_set_signal(125000, 2, 4);
+    elm_ask("0100\r");
+
+    TEST_ASSERT_FALSE(transmit_opened_at(500000));
+    TEST_ASSERT_FALSE(transmit_opened_at(250000));
+    TEST_ASSERT_TRUE(fake_bus_sync_count() > 0);
+    TEST_ASSERT_EQUAL_INT(2, fake_bus_setup_count(FAKE_BUS_KLINE));
+
+    /* The adapter still finds the ECU on the next request. */
+    fake_bus_stage_response(FAKE_BUS_KLINE, reply, sizeof(reply), 5);
+    TEST_ASSERT_EQUAL_STRING(SEARCHING "41 00 BE \r" ELM_PROMPT,
+                             elm_ask("0100\r"));
+}
+
 TEST(a_bus_that_cannot_be_listened_to_is_not_transmitted_on) {
     search_setup();
     fake_can_fail_setup(true);
