@@ -338,5 +338,5 @@ TEST(cfc_takes_only_0_or_1) {
     fc_setup();
 
     TEST_ASSERT_EQUAL_STRING("?\r" ELM_PROMPT, elm_ask("ATCFC2\r"));
-    TEST_ASSERT_EQUAL_STRING("?\r" ELM_PROMPT, elm_ask("ATCFC01\r"));
+    TEST_ASSERT_EQUAL_STRING("?\r" ELM_PROMPT, elm_ask("ATCFC\r"));
 }

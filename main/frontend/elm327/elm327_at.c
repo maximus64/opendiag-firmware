@@ -3418,10 +3418,12 @@ static bool elm327_at_extra_command(elm327_ctx_t *e, const char *cmd) {
             s->cf_id = id;
             s->cf_mask = mask;
         }
-    } else if (strncmp(cmd, "CFC", 3) == 0) {
-        /* Checked before CF, which would otherwise take CFC as a filter. p.14:
-         * CFC0 stops the automatic flow control reply, and CFC1 restores it. */
-        if ((cmd[3] != '0' && cmd[3] != '1') || cmd[4] != '\0') {
+    } else if (strncmp(cmd, "CFC", 3) == 0 && strlen(cmd) == 4) {
+        /* CFC0 stops the automatic flow control reply, and CFC1 restores it
+         * (p.15). The length tells them from a CF filter that starts with C,
+         * which has three or eight digits: the top bits are ignored there and
+         * may have any value. */
+        if (cmd[3] != '0' && cmd[3] != '1') {
             reply = bad;
         } else {
             s->cfc = cmd[3] == '1';

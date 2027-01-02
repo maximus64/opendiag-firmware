@@ -1243,6 +1243,30 @@ TEST(cf_and_cm_filter_by_id_and_mask) {
                              elm_ask("2180\r"));
 }
 
+TEST(a_cf_filter_may_start_with_c) {
+    /* ELM327DSL p.15: the top bit of CF hhh and the top three bits of CF
+     * hhhhhhhh are ignored and may have any value, so C01 is 401 and C00007C0
+     * is 7C0. AT CFC0 and AT CFC1 are other commands, told apart by length. */
+    on_can_11bit();
+    elm_ok("ATSH7B0\r");
+    elm_ok("ATCFC01\r");
+    fake_can_stage_response(0x401, 8, body_reply, 5);
+    TEST_ASSERT_EQUAL_STRING("401 03 61 80 01 00 00 00 00 \r" ELM_PROMPT,
+                             elm_ask("2180\r"));
+
+    elm_ok("ATCFC00007C0\r");
+    fake_can_stage_response(0x7C0, 8, body_reply, 5);
+    TEST_ASSERT_EQUAL_STRING("7C0 03 61 80 01 00 00 00 00 \r" ELM_PROMPT,
+                             elm_ask("2180\r"));
+
+    /* The flow control switch still leaves the filter alone. */
+    elm_ok("ATCFC0\r");
+    elm_ok("ATCFC1\r");
+    fake_can_stage_response(0x7C0, 8, body_reply, 5);
+    TEST_ASSERT_EQUAL_STRING("7C0 03 61 80 01 00 00 00 00 \r" ELM_PROMPT,
+                             elm_ask("2180\r"));
+}
+
 TEST(a_filtered_physical_request_finishes_after_its_reply) {
     on_can_11bit();
     elm_ok("ATSH7B0\r");
